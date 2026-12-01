@@ -36,7 +36,6 @@ PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SENSOR]
 FRONTEND_DIR: Final = "frontend"
 FRONTEND_URL_BASE: Final = f"/{DOMAIN}/frontend"
 TIME_PRIORS_CARD_FILENAME: Final = "area-occupancy-time-priors-card.js"
-DASHBOARD_STRATEGY_FILENAME: Final = "area-occupancy-dashboard-strategy.js"
 FRONTEND_REGISTERED_KEY: Final = f"{DOMAIN}_frontend_registered"
 
 # Device information

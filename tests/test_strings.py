@@ -27,10 +27,6 @@ from custom_components.area_occupancy.config_flow import (
     _create_global_sleep_schema,
     _create_sensors_step_schema,
 )
-from custom_components.area_occupancy.const import (
-    DASHBOARD_STRATEGY_FILENAME,
-    FRONTEND_DIR,
-)
 
 COMPONENT = (
     Path(__file__).resolve().parent.parent / "custom_components" / "area_occupancy"
@@ -191,21 +187,6 @@ class TestCommonTranslations:
         assert not missing, (
             f"strings.json['common'] missing config_flow keys: {missing}"
         )
-
-    def test_dashboard_strategy_i18n_keys_exist(self) -> None:
-        common = _load(STRINGS)["common"]
-        strategy_source = (
-            COMPONENT / FRONTEND_DIR / DASHBOARD_STRATEGY_FILENAME
-        ).read_text(encoding="utf-8")
-        block = re.search(
-            r"const\s+I18N_KEY\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\);",
-            strategy_source,
-        )
-        assert block is not None, "I18N_KEY map not found in dashboard strategy"
-        keys = set(re.findall(r':\s*"([a-z0-9_]+)"', block.group(1)))
-        assert keys
-        missing = sorted(keys - set(common))
-        assert not missing, f"strings.json['common'] missing frontend keys: {missing}"
 
 
 class TestTranslationsMatchStrings:

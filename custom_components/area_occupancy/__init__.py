@@ -36,7 +36,6 @@ from .const import (
     CONF_VERSION,
     CONTINUITY_STORE_KEY_PREFIX,
     CONTINUITY_STORE_VERSION,
-    DASHBOARD_STRATEGY_FILENAME,
     DB_NAME,
     DOMAIN,
     DOOR_HOLD_STORE_KEY_PREFIX,
@@ -264,45 +263,36 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:
-    """Serve the bundled frontend tools and load them on every dashboard.
+    """Serve the bundled time-priors card and load it on every dashboard.
 
     Runs from the component-level ``async_setup`` so it happens once per Home
-    Assistant start, not once per config entry. The assets are served with long
+    Assistant start, not once per config entry. The card is served with long
     cache headers under a URL that carries the integration version, so each
-    release is a new cache key and browsers always load the files that shipped
-    with the installed integration. A missing asset file is logged and skipped:
-    frontend assets are companions and must never stop the integration from
-    loading.
+    release is a new cache key and browsers always load the card that shipped
+    with the installed integration. A missing card file is logged and skipped:
+    the card is a companion, it must never stop the integration from loading.
     """
     if hass.data.get(FRONTEND_REGISTERED_KEY):
         return
 
-    frontend_dir = Path(__file__).parent / FRONTEND_DIR
-    assets = (
-        (TIME_PRIORS_CARD_FILENAME, "Time-priors card"),
-        (DASHBOARD_STRATEGY_FILENAME, "Area Occupancy dashboard strategy"),
-    )
-    paths: list[StaticPathConfig] = []
-    urls: list[str] = []
-    for filename, label in assets:
-        asset_path = frontend_dir / filename
-        if not await hass.async_add_executor_job(asset_path.is_file):
-            _LOGGER.warning("%s not found at %s", label, asset_path)
-            continue
-        url_path = f"{FRONTEND_URL_BASE}/{filename}"
-        paths.append(StaticPathConfig(url_path, str(asset_path), cache_headers=True))
-        urls.append(url_path)
-    if not paths:
+    card_path = Path(__file__).parent / FRONTEND_DIR / TIME_PRIORS_CARD_FILENAME
+    if not await hass.async_add_executor_job(card_path.is_file):
+        _LOGGER.warning(
+            "Time-priors card not found at %s; the dashboard card will not be "
+            "available",
+            card_path,
+        )
         return
-    await hass.http.async_register_static_paths(paths)
+
+    url_path = f"{FRONTEND_URL_BASE}/{TIME_PRIORS_CARD_FILENAME}"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(url_path, str(card_path), cache_headers=True)]
+    )
     integration = await async_get_integration(hass, DOMAIN)
-    for url_path in urls:
-        add_extra_js_url(hass, f"{url_path}?v={integration.version}")
+    add_extra_js_url(hass, f"{url_path}?v={integration.version}")
     hass.data[FRONTEND_REGISTERED_KEY] = True
     _LOGGER.debug(
-        "Registered Area Occupancy frontend assets at %s (v%s)",
-        ", ".join(urls),
-        integration.version,
+        "Registered time-priors card at %s (v%s)", url_path, integration.version
     )
 
 
