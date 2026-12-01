@@ -143,7 +143,6 @@ from ..const import (
     DEFAULT_WINDOW_ACTIVE_STATE,
     HA_RECORDER_DAYS,
 )
-from ..discovery import resolve_area_sensors
 
 if TYPE_CHECKING:
     from ..coordinator import AreaOccupancyCoordinator
@@ -553,14 +552,6 @@ class AreaConfig:
             data: Dictionary containing merged config entry data and options
 
         """
-        data = resolve_area_sensors(
-            self.hass,
-            data,
-            entry.options
-            if (entry := getattr(self, "config_entry", None)) is not None
-            else None,
-        )
-
         # Validate threshold range
         threshold = float(data.get(CONF_THRESHOLD, DEFAULT_THRESHOLD)) / 100.0
 

@@ -115,7 +115,6 @@ from .const import (
     CONF_APPLIANCE_ACTIVE_STATES,
     CONF_APPLIANCES,
     CONF_AREA_ID,
-    CONF_AUTO_ADDED_SENSORS,
     CONF_AUTO_DISCOVER_DOMAINS,
     CONF_AUTO_DISCOVER_SENSORS,
     CONF_AWAY_MODE_ENTITY,
@@ -265,16 +264,10 @@ from .data.purpose import (
     get_purpose_options,
 )
 from .discovery import (
-    ALL_AREA_SENSOR_KEYS,
     DISCOVERABLE_SENSOR_KEYS,
-    build_area_discovery_options,
-    collect_excluded_sensor_ids,
-    discover_area_sensors,
     get_enabled_discovery_domains,
     is_auto_discovery_enabled,
-    parse_tracked_auto_sensors,
     resolve_area_sensors,
-    resolve_excluded_device_entity_ids,
 )
 from .discovery_filters import (
     entry_source_domain,
@@ -1783,14 +1776,13 @@ def _create_basics_step_schema(
 def _create_motion_step_schema(
     hass: HomeAssistant,
     include_entities: dict[str, list[str]] | None = None,
-    auto_added_entities: list[str] | None = None,
 ) -> dict[vol.Marker, Any]:
     """Create schema for wizard step 2: motion sensor configuration."""
     if include_entities is None:
         include_entities = _get_include_entities(hass)
 
     fields: dict[vol.Marker, Any] = {
-        vol.Optional(CONF_MOTION_SENSORS, default=[]): EntitySelector(
+        vol.Required(CONF_MOTION_SENSORS, default=[]): EntitySelector(
             EntitySelectorConfig(
                 include_entities=include_entities["motion"],
                 multiple=True,
@@ -1833,40 +1825,27 @@ def _create_motion_step_schema(
         ),
     }
 
-    result: dict[vol.Marker, Any] = {}
-    if auto_added_entities:
-        result[vol.Required(AUTO_ADDED_SECTION)] = section(
-            vol.Schema(
-                {
-                    vol.Optional(
-                        AUTO_ADDED_ENTITIES_FIELD,
-                        default=auto_added_entities,
-                    ): _read_only_entity_selector()
-                }
-            )
-        )
-    result[vol.Required(EXPLICIT_SECTION)] = section(vol.Schema(fields))
-    return result
+    return fields
 
 
 def _create_sensors_step_schema(
     hass: HomeAssistant,
     include_entities: dict[str, list[str]] | None = None,
     groups: tuple[str, ...] | list[str] | None = None,
-    auto_added_entities: dict[str, list[str]] | None = None,
 ) -> dict[vol.Marker, Any]:
     """Create schema for wizard step 3: additional sensors with sections.
 
     Args:
         hass: Home Assistant instance.
         include_entities: Pre-computed candidate entities per channel.
-        groups: Subset of ``SENSOR_GROUPS`` to render. ``None`` renders all
-            groups (the add wizard); a single group renders the edit hub spoke.
-        auto_added_entities: Read-only discovered entity IDs per group.
+        groups: Subset of ``SENSOR_GROUPS`` to render. ``None`` renders every
+            group as a collapsed section (the add wizard). A single group is
+            rendered expanded (the edit hub's per-group spoke).
     """
     if include_entities is None:
         include_entities = _get_include_entities(hass)
     selected = tuple(groups) if groups else SENSOR_GROUPS
+    collapsed = len(selected) > 1
 
     defaults: dict[str, Any] = {}
     door_state_options = _get_state_select_options("door")
@@ -1918,20 +1897,9 @@ def _create_sensors_step_schema(
             cast("list[SelectOptionDict]", custom_state_options),
         ),
     }
-    explicit_fields: dict[vol.Marker, Any] = {}
-    for group in selected:
-        if group_ids := (auto_added_entities or {}).get(group):
-            explicit_fields[
-                vol.Optional(
-                    f"{AUTO_ADDED_FIELD_PREFIX}{group}",
-                    default=group_ids,
-                )
-            ] = _read_only_entity_selector()
-        explicit_fields.update(builders[group]().schema)
     return {
-        vol.Required(EXPLICIT_SECTION): section(
-            vol.Schema(explicit_fields), _section_options(collapsed=False)
-        ),
+        vol.Required(group): section(builders[group](), {"collapsed": collapsed})
+        for group in selected
     }
 
 
@@ -2195,215 +2163,6 @@ def _draft_to_suggested(draft: dict[str, Any], keys: set[str]) -> dict[str, Any]
     return suggested
 
 
-def _strip_excluded_sensors_from_draft(
-    draft: dict[str, Any], excluded: set[str]
-) -> dict[str, Any]:
-    """Return updated sensor list and provenance entries with exclusions removed."""
-    if not excluded:
-        return {}
-    stripped: dict[str, Any] = {}
-    for key in ALL_AREA_SENSOR_KEYS:
-        existing = draft.get(key)
-        if isinstance(existing, list):
-            items = cast("list[Any]", existing)
-            if any(item in excluded for item in items):
-                stripped[key] = [item for item in items if item not in excluded]
-    if CONF_AUTO_ADDED_SENSORS in draft:
-        tracked_auto = parse_tracked_auto_sensors(draft)
-        if any(
-            entity_id in excluded
-            for entity_ids in tracked_auto.values()
-            for entity_id in entity_ids
-        ):
-            stripped[CONF_AUTO_ADDED_SENSORS] = {
-                key: filtered
-                for key, entity_ids in tracked_auto.items()
-                if (
-                    filtered := [
-                        entity_id
-                        for entity_id in entity_ids
-                        if entity_id not in excluded
-                    ]
-                )
-            }
-    return stripped
-
-
-def _normalize_basics_submission(user_input: dict[str, Any]) -> dict[str, Any]:
-    """Flatten basics form input and map discovery sensor types to config keys."""
-    flattened = flatten_sectioned_input(user_input)
-    if CONF_AUTO_DISCOVER_DOMAINS in flattened:
-        flattened[CONF_AUTO_DISCOVER_DOMAINS] = _sensor_types_to_discovery_domains(
-            flattened[CONF_AUTO_DISCOVER_DOMAINS] or []
-        )
-    return flattened
-
-
-def _discover_for_sync(
-    hass: HomeAssistant | None,
-    draft: dict[str, Any],
-    *,
-    excluded_devices: set[str],
-    global_options: dict[str, Any],
-) -> dict[str, list[str]]:
-    """Run area discovery for ``_sync_discovered_and_excluded`` when enabled."""
-    if not hass or not is_auto_discovery_enabled(draft) or not draft.get(CONF_AREA_ID):
-        return {}
-    enabled_domains = get_enabled_discovery_domains(draft)
-    if not enabled_domains:
-        return {}
-    excluded_entities = (
-        collect_excluded_sensor_ids(
-            draft.get(CONF_EXCLUDED_SENSORS),
-            global_options,
-        )
-        | excluded_devices
-    )
-    return discover_area_sensors(
-        hass,
-        draft[CONF_AREA_ID],
-        options=build_area_discovery_options(
-            draft,
-            enabled_domains=enabled_domains,
-            excluded_entities=excluded_entities,
-            global_options=global_options,
-        ),
-    )
-
-
-def _reconcile_sensor_key_selection(
-    *,
-    chosen: list[str],
-    eligible_list: list[str],
-    excluded: Collection[str],
-    hard_excluded: set[str],
-) -> tuple[list[str], list[str], set[str]]:
-    """Separate explicit selections from auto-added entities for one sensor key."""
-    excluded_set = set(excluded)
-    re_included: set[str] = set()
-    explicit_ids: list[str] = []
-    for entity_id in chosen:
-        if entity_id in hard_excluded:
-            continue
-        if entity_id in excluded_set:
-            re_included.add(entity_id)
-        explicit_ids.append(entity_id)
-
-    effective_excluded = excluded_set - re_included
-    auto_ids = [
-        entity_id
-        for entity_id in eligible_list
-        if entity_id not in explicit_ids and entity_id not in effective_excluded
-    ]
-    return list(dict.fromkeys([*explicit_ids, *auto_ids])), auto_ids, re_included
-
-
-def _sync_discovered_and_excluded(
-    hass: HomeAssistant | None,
-    draft: dict[str, Any],
-    submitted: dict[str, Any],
-    sensor_keys: tuple[str, ...],
-    global_options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Sync sensor selections while preserving auto-added provenance."""
-    updated = dict(submitted)
-    tracked_auto = parse_tracked_auto_sensors(draft)
-    global_options = global_options or {}
-
-    excluded_devices = resolve_excluded_device_entity_ids(hass, draft, global_options)
-    hard_excluded = excluded_devices | collect_excluded_sensor_ids((), global_options)
-    discovered = _discover_for_sync(
-        hass,
-        draft,
-        excluded_devices=excluded_devices,
-        global_options=global_options,
-    )
-
-    updated_auto = {
-        key: entity_ids
-        for key, entity_ids in tracked_auto.items()
-        if key not in sensor_keys or key not in updated
-    }
-    excluded = list(dict.fromkeys(draft.get(CONF_EXCLUDED_SENSORS) or []))
-    for key in sensor_keys:
-        if key not in updated:
-            continue
-        merged, auto_ids, re_included = _reconcile_sensor_key_selection(
-            chosen=list(dict.fromkeys(updated.get(key) or [])),
-            eligible_list=discovered.get(key, []),
-            excluded=excluded,
-            hard_excluded=hard_excluded,
-        )
-        if re_included:
-            excluded = [
-                entity_id for entity_id in excluded if entity_id not in re_included
-            ]
-        updated[key] = merged
-        if auto_ids:
-            updated_auto[key] = auto_ids
-
-    updated[CONF_AUTO_ADDED_SENSORS] = updated_auto
-    if CONF_EXCLUDED_SENSORS in draft or excluded != draft.get(
-        CONF_EXCLUDED_SENSORS, []
-    ):
-        updated[CONF_EXCLUDED_SENSORS] = excluded
-    return updated
-
-
-def _explicit_sensor_config(
-    config: dict[str, Any], sensor_keys: tuple[str, ...]
-) -> dict[str, Any]:
-    """Return configured sensor values excluding tracked automatic additions."""
-    tracked_auto = parse_tracked_auto_sensors(config)
-    explicit = dict(config)
-    for key in sensor_keys:
-        selected = config.get(key)
-        automatic_ids = set(tracked_auto.get(key, ()))
-        if isinstance(selected, list):
-            explicit[key] = [
-                entity_id
-                for entity_id in cast("list[Any]", selected)
-                if entity_id not in automatic_ids
-            ]
-    return explicit
-
-
-def _auto_added_sensor_ids(
-    config: dict[str, Any],
-    sensor_keys: tuple[str, ...],
-) -> list[str]:
-    """Return entity IDs that discovery added for the requested sensor keys."""
-    tracked_auto = parse_tracked_auto_sensors(config)
-    entity_ids: list[str] = []
-    for key in sensor_keys:
-        selected = config.get(key)
-        automatic_ids = set(tracked_auto.get(key, ()))
-        if not isinstance(selected, list) or not automatic_ids:
-            continue
-        entity_ids.extend(
-            entity_id
-            for entity_id in cast("list[Any]", selected)
-            if isinstance(entity_id, str)
-            and entity_id in automatic_ids
-            and entity_id not in entity_ids
-        )
-    return entity_ids
-
-
-def _editable_form_input(user_input: dict[str, Any]) -> dict[str, Any]:
-    """Flatten form sections and discard read-only automatic-sensor fields."""
-    return _editable_section_input(flatten_sectioned_input(user_input))
-
-
-def _editable_section_input(user_input: dict[str, Any]) -> dict[str, Any]:
-    """Return submitted section values without read-only discovery summaries."""
-    return {
-        key: value
-        for key, value in user_input.items()
-        if not key.startswith(AUTO_ADDED_FIELD_PREFIX)
-    }
-
-
 def _resolve_area_id_to_name(hass: HomeAssistant, area_id: str) -> str:
     """Resolve area ID to area name for display.
 
@@ -2464,7 +2223,6 @@ def _build_area_description_placeholders(
     area_config: dict[str, Any],
     area_id: str,
     hass: HomeAssistant | None = None,
-    global_options: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Build description placeholders for the area hub menus.
 
@@ -2475,14 +2233,10 @@ def _build_area_description_placeholders(
         area_config: Area configuration dictionary
         area_id: Area ID
         hass: Home Assistant instance (optional, for resolving area names)
-        global_options: Integration-wide discovery exclusions, when available
 
     Returns:
         Dictionary of placeholders for form/menu descriptions
     """
-
-    if hass:
-        area_config = resolve_area_sensors(hass, area_config, global_options)
 
     def _name(some_area_id: str) -> str:
         if hass:
@@ -2650,9 +2404,7 @@ def _create_area_selector_schema(
             # Fallback to area_id if we can't resolve
             area_name = area_id
 
-        summary = _get_area_summary_info(
-            resolve_area_sensors(hass, area, global_options) if hass else area
-        )
+        summary = _get_area_summary_info(area)
         # Use area_id for option value (sanitized)
         sanitized_id = area_id.replace(" ", "_").replace("/", "_")
         # Include summary in label for better UX
@@ -2804,40 +2556,6 @@ def _create_global_exclusions_schema(
     return vol.Schema(fields)
 
 
-def _build_basics_suggested_values(draft: dict[str, Any]) -> dict[str, Any]:
-    """Build section-aware suggested values for ``area_basics`` from a draft dict."""
-    suggested = _draft_to_suggested(
-        draft,
-        {
-            CONF_AREA_ID,
-            CONF_PURPOSE,
-            CONF_ADJACENT_AREAS,
-            CONF_AUTO_DISCOVER_SENSORS,
-            CONF_EXPAND_GROUPS,
-            *(rule.config_key for rule in DISCOVERY_EXCLUSION_RULES),
-        },
-    )
-    if CONF_EXPAND_GROUPS in suggested:
-        suggested[CONF_EXPAND_GROUPS] = normalize_group_expansion_mode(
-            suggested[CONF_EXPAND_GROUPS]
-        ).value
-    for rule in DISCOVERY_EXCLUSION_RULES:
-        if rule.config_key in suggested:
-            suggested[rule.config_key] = normalize_exclusion_mode(
-                suggested[rule.config_key]
-            ).value
-    area_exclusions_suggested = {
-        key: draft[key] for key in _AREA_EXCLUSION_FIELD_KEYS if key in draft
-    }
-    if area_exclusions_suggested:
-        suggested[SECTION_AREA_EXCLUSIONS] = area_exclusions_suggested
-    if CONF_AUTO_DISCOVER_DOMAINS in draft:
-        suggested[SECTION_AUTO_DISCOVERY_TYPES] = {
-            CONF_AUTO_DISCOVER_DOMAINS: _get_ordered_auto_discover_types(draft)
-        }
-    return suggested
-
-
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -2885,48 +2603,6 @@ class BaseOccupancyFlow(_FlowBase):
             else base_schema
         )
 
-    def _schema_with_explicit_suggested(
-        self,
-        base_schema: vol.Schema,
-        user_input: dict[str, Any] | None,
-        draft_suggested: dict[str, Any],
-    ) -> vol.Schema:
-        """Populate ``EXPLICIT_SECTION`` suggested values from user input or draft."""
-        if user_input is not None:
-            return self.add_suggested_values_to_schema(
-                base_schema,
-                {
-                    EXPLICIT_SECTION: _editable_section_input(
-                        user_input.get(EXPLICIT_SECTION, {})
-                    )
-                },
-            )
-        if draft_suggested:
-            return self.add_suggested_values_to_schema(
-                base_schema, {EXPLICIT_SECTION: draft_suggested}
-            )
-        return base_schema
-
-    def _prepare_sensor_step_submission(
-        self, user_input: dict[str, Any], sensor_keys: tuple[str, ...]
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Flatten, sync discovery exclusions, and resolve effective area sensors."""
-        flattened = _editable_form_input(user_input)
-        flattened = _sync_discovered_and_excluded(
-            self.hass,
-            self._area_config_draft,
-            flattened,
-            sensor_keys,
-            self._get_global_options(),
-        )
-        candidate = {**self._area_config_draft, **flattened}
-        return flattened, self._resolve_area_sensors(candidate)
-
-    def _resolve_area_sensors(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Resolve area sensors with integration-wide discovery exclusions."""
-        if not getattr(self, "hass", None):
-            return data
-        return resolve_area_sensors(self.hass, data, self._get_global_options())
 
     def _validate_duplicate_area_id(
         self,
@@ -2962,7 +2638,6 @@ class BaseOccupancyFlow(_FlowBase):
         self,
         data: dict[str, Any],
         hass: HomeAssistant | None = None,
-        global_options: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """Validate a flat area configuration and return per-field errors.
 
@@ -2974,24 +2649,12 @@ class BaseOccupancyFlow(_FlowBase):
         Args:
             data: Flat (un-sectioned) area configuration
             hass: Home Assistant instance (for validating the area id)
-            global_options: Integration-wide discovery exclusions, when available
 
         Returns:
             Mapping of field key (or ``"base"``) to ``strings.json`` error key.
             Empty when validation passed.
         """
-        effective_global_options = (
-            self._get_global_options() if global_options is None else global_options
-        )
-        errors = validate_area_config(
-            resolve_area_sensors(
-                hass,
-                data,
-                effective_global_options,
-            )
-            if hass
-            else data
-        )
+        errors = validate_area_config(data)
         area_id = data.get(CONF_AREA_ID, "")
         if area_id and hass and CONF_AREA_ID not in errors:
             try:
@@ -3137,6 +2800,11 @@ class BaseOccupancyFlow(_FlowBase):
         area's data -- the same pure transform the list format used -- and
         each changed row is written back to its own subentry.
         """
+        if self.hass:
+            config = resolve_area_sensors(
+                self.hass, config, self._get_global_options()
+            )
+
         areas = [data for _, data in iter_area_subentries(entry)]
         updated = update_area_in_list(areas, config, area_id_being_edited)
 
@@ -3352,58 +3020,36 @@ class BaseOccupancyFlow(_FlowBase):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            flattened_input = _normalize_basics_submission(user_input)
             # Read-only area selector doesn't submit a value when editing,
             # so fill it in from the draft
-            if self._area_being_edited and CONF_AREA_ID not in flattened_input:
-                flattened_input[CONF_AREA_ID] = self._area_config_draft.get(
+            if self._area_being_edited and CONF_AREA_ID not in user_input:
+                user_input[CONF_AREA_ID] = self._area_config_draft.get(
                     CONF_AREA_ID, self._area_being_edited
                 )
-            area_id = flattened_input.get(CONF_AREA_ID, "")
+            area_id = user_input.get(CONF_AREA_ID, "")
             if not area_id:
-                errors[CONF_AREA_ID] = _ERROR_AREA_REQUIRED
+                errors[CONF_AREA_ID] = "area_required"
             elif self.hass:
                 try:
                     _resolve_area_id_to_name(self.hass, area_id)
                 except ValueError:
-                    errors[CONF_AREA_ID] = _ERROR_AREA_NOT_FOUND
+                    errors[CONF_AREA_ID] = "area_not_found"
 
             if not errors:
                 areas = self._get_wizard_areas()
                 errors.update(
                     self._validate_duplicate_area_id(
-                        flattened_input, areas, self._area_being_edited, self.hass
+                        user_input, areas, self._area_being_edited, self.hass
                     )
                 )
 
             if not errors:
-                updates = dict(flattened_input)
-                strip_ids: set[str] = set()
-                if CONF_EXCLUDED_SENSORS in updates:
-                    strip_ids.update(updates.get(CONF_EXCLUDED_SENSORS) or [])
-                if (
-                    CONF_EXCLUDED_MANUFACTURERS in updates
-                    or CONF_EXCLUDED_MODELS in updates
-                ):
-                    strip_ids.update(
-                        resolve_excluded_device_entity_ids(
-                            self.hass,
-                            {**self._area_config_draft, **updates},
-                            self._get_global_options(),
-                        )
-                    )
-                if strip_ids:
-                    updates.update(
-                        _strip_excluded_sensors_from_draft(
-                            self._area_config_draft, strip_ids
-                        )
-                    )
                 if self._editing_single_section:
-                    errors, result = await self._complete_section_edit(updates)
+                    errors, result = await self._complete_section_edit(user_input)
                     if result is not None:
                         return result
                 else:
-                    self._area_config_draft.update(updates)
+                    self._area_config_draft.update(user_input)
                     return await self.async_step_area_motion()
 
         adjacent_options = self._build_adjacent_area_options()
@@ -3419,9 +3065,15 @@ class BaseOccupancyFlow(_FlowBase):
         suggested = (
             user_input
             if user_input is not None
-            else _build_basics_suggested_values(self._area_config_draft)
+            else _draft_to_suggested(
+                self._area_config_draft,
+                {CONF_AREA_ID, CONF_PURPOSE, CONF_ADJACENT_AREAS},
+            )
         )
-        data_schema = self._schema_with_input(base_schema, suggested or None)
+        if suggested:
+            data_schema = self.add_suggested_values_to_schema(base_schema, suggested)
+        else:
+            data_schema = base_schema
 
         # Build description placeholders
         if self._area_being_edited and self._area_config_draft.get(CONF_AREA_ID):
@@ -3449,11 +3101,10 @@ class BaseOccupancyFlow(_FlowBase):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            flattened, effective = self._prepare_sensor_step_submission(
-                user_input, (CONF_MOTION_SENSORS,)
-            )
-            if not effective.get(CONF_MOTION_SENSORS):
-                errors[_ERROR_BASE] = _ERROR_MOTION_REQUIRED
+            flattened = flatten_sectioned_input(user_input)
+
+            if not flattened.get(CONF_MOTION_SENSORS):
+                errors["base"] = "motion_required"
 
             prob_true = flattened.get(
                 CONF_MOTION_PROB_GIVEN_TRUE, DEFAULT_MOTION_PROB_GIVEN_TRUE
@@ -3462,7 +3113,7 @@ class BaseOccupancyFlow(_FlowBase):
                 CONF_MOTION_PROB_GIVEN_FALSE, DEFAULT_MOTION_PROB_GIVEN_FALSE
             )
             if prob_true <= prob_false:
-                errors[_ERROR_BASE] = _ERROR_PROB_TRUE_MUST_EXCEED_FALSE
+                errors["base"] = "prob_true_must_exceed_false"
 
             if not errors:
                 if self._editing_single_section:
@@ -3473,6 +3124,9 @@ class BaseOccupancyFlow(_FlowBase):
                     self._area_config_draft.update(flattened)
                     return await self.async_step_area_sensors()
 
+        schema_dict = _create_motion_step_schema(self.hass)
+        base_schema = vol.Schema(schema_dict)
+
         # Suggested values
         motion_keys = {
             CONF_MOTION_SENSORS,
@@ -3481,25 +3135,16 @@ class BaseOccupancyFlow(_FlowBase):
             CONF_MOTION_PROB_GIVEN_TRUE,
             CONF_MOTION_PROB_GIVEN_FALSE,
         }
-        resolved_draft = self._resolve_area_sensors(self._area_config_draft)
-        auto_added_ids = _auto_added_sensor_ids(resolved_draft, (CONF_MOTION_SENSORS,))
-        schema_dict = _create_motion_step_schema(
-            self.hass, auto_added_entities=auto_added_ids
-        )
-        base_schema = vol.Schema(schema_dict)
-        draft_suggested = (
-            _draft_to_suggested(
-                _explicit_sensor_config(
-                    self._area_config_draft, (CONF_MOTION_SENSORS,)
-                ),
-                motion_keys,
-            )
-            if user_input is None
-            else {}
-        )
-        data_schema = self._schema_with_explicit_suggested(
-            base_schema, user_input, draft_suggested
-        )
+        if user_input is not None:
+            data_schema = self.add_suggested_values_to_schema(base_schema, user_input)
+        else:
+            suggested = _draft_to_suggested(self._area_config_draft, motion_keys)
+            if suggested:
+                data_schema = self.add_suggested_values_to_schema(
+                    base_schema, suggested
+                )
+            else:
+                data_schema = base_schema
 
         self._publish_preview_context()
         return self.async_show_form(
@@ -3511,29 +3156,21 @@ class BaseOccupancyFlow(_FlowBase):
             last_step=self._editing_single_section,
         )
 
+
     async def async_step_area_sensors(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Wizard step 3: Additional sensor configuration (sections)."""
         errors: dict[str, str] = {}
 
-        groups: tuple[str, ...] = (
-            (self._sensor_group_being_edited,)
-            if self._sensor_group_being_edited
-            else SENSOR_GROUPS
-        )
-        active_sensor_keys = tuple(
-            key for group in groups for key in SENSOR_GROUP_KEYS.get(group, ())
-        )
-
         if user_input is not None:
-            flattened, effective = self._prepare_sensor_step_submission(
-                user_input, active_sensor_keys
-            )
+            flattened = flatten_sectioned_input(user_input)
 
             # Validate here, while the fields are on screen: a sensor-state
             # error raised on a later step has no field to show against.
-            errors.update(validate_sensor_states(effective))
+            errors.update(
+                validate_sensor_states({**self._area_config_draft, **flattened})
+            )
 
             if not errors:
                 if self._editing_single_section:
@@ -3544,36 +3181,28 @@ class BaseOccupancyFlow(_FlowBase):
                     self._area_config_draft.update(flattened)
                     return await self.async_step_area_behavior()
 
-        resolved_draft = self._resolve_area_sensors(self._area_config_draft)
-        auto_added_ids = {
-            group: entity_ids
-            for group in groups
-            if (
-                entity_ids := _auto_added_sensor_ids(
-                    resolved_draft,
-                    SENSOR_GROUP_KEYS.get(group, ()),
-                )
-            )
-        }
-        schema_dict = _create_sensors_step_schema(
-            self.hass,
-            groups=groups,
-            auto_added_entities=auto_added_ids,
+        groups: tuple[str, ...] = (
+            (self._sensor_group_being_edited,)
+            if self._sensor_group_being_edited
+            else SENSOR_GROUPS
         )
+        schema_dict = _create_sensors_step_schema(self.hass, groups=groups)
         base_schema = vol.Schema(schema_dict)
 
         # For edit mode with sections, need nested suggested values
-        explicit_suggested: dict[str, Any] = {}
-        if user_input is None and self._area_config_draft:
-            explicit_config = _explicit_sensor_config(
-                self._area_config_draft, active_sensor_keys
-            )
-            nested = _nest_config_for_sections(explicit_config)
-            for group in groups:
-                explicit_suggested.update(nested.get(group, {}))
-        data_schema = self._schema_with_explicit_suggested(
-            base_schema, user_input, explicit_suggested
-        )
+        if user_input is not None:
+            data_schema = self.add_suggested_values_to_schema(base_schema, user_input)
+        elif self._area_config_draft:
+            nested = _nest_config_for_sections(self._area_config_draft)
+            suggested = {k: v for k, v in nested.items() if k in groups}
+            if suggested:
+                data_schema = self.add_suggested_values_to_schema(
+                    base_schema, suggested
+                )
+            else:
+                data_schema = base_schema
+        else:
+            data_schema = base_schema
 
         self._publish_preview_context()
         return self.async_show_form(
@@ -3584,6 +3213,7 @@ class BaseOccupancyFlow(_FlowBase):
             preview=self._preview_component(),
             last_step=self._editing_single_section,
         )
+
 
     async def async_step_area_behavior(
         self, user_input: dict[str, Any] | None = None

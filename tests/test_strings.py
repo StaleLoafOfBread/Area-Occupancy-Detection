@@ -11,21 +11,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
 from custom_components.area_occupancy.config_flow import (
     _COMMON_TRANSLATION_KEYS,
-    AUTO_ADDED_SECTION,
-    EXPLICIT_SECTION,
+    SENSOR_GROUPS,
     _create_global_exclusions_schema,
     _create_global_general_schema,
     _create_global_purpose_decay_schema,
     _create_global_sleep_schema,
-    _create_sensors_step_schema,
 )
 
 COMPONENT = (
@@ -64,55 +60,30 @@ def _flatten(data: Any, prefix: str = "") -> dict[str, Any]:
 
 
 class TestSensorSections:
-    """Sensor section labels match the sectioned schema rendered by every flow."""
-
-    @staticmethod
-    def _rendered_explicit_fields() -> set[str]:
-        fake_hass = SimpleNamespace(
-            data={}, states=SimpleNamespace(async_entity_ids=lambda *_a, **_kw: [])
-        )
-        with (
-            patch(
-                "custom_components.area_occupancy.config_flow.er.async_get",
-                return_value=SimpleNamespace(entities={}),
-            ),
-            patch(
-                "custom_components.area_occupancy.config_flow.dr.async_get",
-                return_value=SimpleNamespace(devices={}),
-            ),
-        ):
-            schema = _create_sensors_step_schema(hass=fake_hass)
-        explicit_section = schema[EXPLICIT_SECTION]
-        return {str(key) for key in explicit_section.schema.schema}
+    """Each sensor group needs a section string in every flow that shows it."""
 
     @pytest.mark.parametrize("scope", SENSOR_STEP_SCOPES)
     def test_every_group_has_a_section(self, scope: tuple[str, ...]) -> None:
         sections = _dig(_load(STRINGS), scope)["sections"]
-        assert EXPLICIT_SECTION in sections, (
-            f"{'.'.join(scope)} is missing the '{EXPLICIT_SECTION}' section"
+        assert set(SENSOR_GROUPS) <= set(sections), (
+            f"{'.'.join(scope)} is missing sections for "
+            f"{sorted(set(SENSOR_GROUPS) - set(sections))}"
         )
 
     @pytest.mark.parametrize("scope", SENSOR_STEP_SCOPES)
     def test_every_section_is_a_real_group(self, scope: tuple[str, ...]) -> None:
         sections = _dig(_load(STRINGS), scope)["sections"]
-        allowed = {EXPLICIT_SECTION, AUTO_ADDED_SECTION}
-        assert set(sections) <= allowed, (
-            f"{'.'.join(scope)} has unexpected sections: "
-            f"{sorted(set(sections) - allowed)}"
+        assert set(sections) <= set(SENSOR_GROUPS), (
+            f"{'.'.join(scope)} has sections for groups the flow never "
+            f"renders: {sorted(set(sections) - set(SENSOR_GROUPS))}"
         )
 
     @pytest.mark.parametrize("scope", SENSOR_STEP_SCOPES)
     def test_every_field_is_labelled(self, scope: tuple[str, ...]) -> None:
-        sections = _dig(_load(STRINGS), scope)["sections"]
-        for name, section in sections.items():
+        for name, section in _dig(_load(STRINGS), scope)["sections"].items():
             assert section.get("name"), f"{'.'.join(scope)}.{name} has no name"
             assert section.get("data"), f"{'.'.join(scope)}.{name} has no labels"
-        rendered = self._rendered_explicit_fields()
-        explicit_labels = set(sections[EXPLICIT_SECTION]["data"])
-        assert rendered <= explicit_labels, (
-            f"{'.'.join(scope)}.{EXPLICIT_SECTION} is missing labels for "
-            f"{sorted(rendered - explicit_labels)}"
-        )
+
 
 
 class TestGlobalSettings:

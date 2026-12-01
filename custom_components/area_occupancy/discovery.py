@@ -18,7 +18,6 @@ from .const import (
     ALL_AREA_SENSOR_KEYS,
     CONF_AIR_QUALITY_SENSORS,
     CONF_AREA_ID,
-    CONF_AUTO_ADDED_SENSORS,
     CONF_AUTO_DISCOVER_DOMAINS,
     CONF_AUTO_DISCOVER_SENSORS,
     CONF_CO2_SENSORS,
@@ -584,33 +583,6 @@ def discover_area_sensors(
     return discovered
 
 
-def parse_tracked_auto_sensors(
-    data: Mapping[str, Any],
-    *,
-    allowed_keys: Collection[str] | None = None,
-    excluded_keys: Collection[str] = (),
-) -> dict[str, list[str]]:
-    """Extract normalized per-key auto-added sensor lists from area config."""
-    tracked_auto: dict[str, list[str]] = {}
-    raw_tracked_auto = data.get(CONF_AUTO_ADDED_SENSORS)
-    if not isinstance(raw_tracked_auto, Mapping):
-        return tracked_auto
-    allowed_set = set(allowed_keys) if allowed_keys is not None else None
-    excluded_set = set(excluded_keys)
-    for key, entity_ids in cast("Mapping[Any, Any]", raw_tracked_auto).items():
-        if not isinstance(key, str) or key in excluded_set:
-            continue
-        if allowed_set is not None and key not in allowed_set:
-            continue
-        if isinstance(entity_ids, list):
-            tracked_auto[key] = [
-                entity_id
-                for entity_id in cast("list[Any]", entity_ids)
-                if isinstance(entity_id, str)
-            ]
-    return tracked_auto
-
-
 def build_area_discovery_options(
     area_data: Mapping[str, Any],
     *,
@@ -657,25 +629,19 @@ def _expand_manual_groups(
     hass: HomeAssistant,
     resolved: dict[str, Any],
     excluded: set[str],
-    tracked_auto: Mapping[str, Collection[str]] | None = None,
 ) -> None:
     """Expand manually configured group entities in place across sensor keys."""
     registry = _get_entity_registry(hass)
-    tracked_by_key = tracked_auto or {}
     for key in ALL_AREA_SENSOR_KEYS:
         existing = resolved.get(key)
         if not isinstance(existing, list):
             continue
-        tracked_for_key = set(tracked_by_key.get(key, ()))
         expected_domain = _KEY_EXPECTED_DOMAINS.get(key)
         expanded: list[str] = []
         for entity_id in cast("list[Any]", existing):
             if not isinstance(entity_id, str) or entity_id in excluded:
                 continue
-            if (
-                entity_id not in tracked_for_key
-                and get_group_members(hass, entity_id) is not None
-            ):
+            if get_group_members(hass, entity_id) is not None:
                 expanded.extend(
                     expand_manual_group(
                         hass,
@@ -690,95 +656,6 @@ def _expand_manual_groups(
             else:
                 expanded.append(entity_id)
         resolved[key] = list(dict.fromkeys(expanded))
-
-
-def _strip_excluded_entities(
-    resolved: dict[str, Any],
-    tracked_auto: dict[str, list[str]],
-    excluded: set[str],
-) -> None:
-    """Remove excluded entity IDs from resolved sensor lists and auto tracking."""
-    if not excluded:
-        return
-    _strip_entities_from_area_lists(resolved, lambda _key: excluded)
-    for key, entity_ids in tracked_auto.items():
-        tracked_auto[key] = [
-            entity_id for entity_id in entity_ids if entity_id not in excluded
-        ]
-
-
-def _clear_tracked_auto_sensors(
-    resolved: dict[str, Any],
-    tracked_auto: dict[str, list[str]],
-    *,
-    preserve_empty_key: bool,
-) -> None:
-    """Remove all tracked auto-added sensors when discovery cannot run."""
-    _strip_entities_from_area_lists(resolved, lambda key: tracked_auto.get(key, ()))
-    if preserve_empty_key:
-        resolved[CONF_AUTO_ADDED_SENSORS] = {}
-
-
-def _strip_stale_auto_sensors(
-    resolved: dict[str, Any],
-    tracked_auto: dict[str, list[str]],
-    discovered: dict[str, list[str]],
-) -> None:
-    """Remove previously auto-added sensors that are no longer eligible."""
-    _strip_entities_from_area_lists(
-        resolved,
-        lambda key: set(tracked_auto.get(key, ())) - set(discovered.get(key, ())),
-    )
-
-
-def _reconcile_auto_provenance(
-    previously_auto: Collection[str],
-    additions: Collection[str],
-    eligible_and_present: set[str],
-) -> list[str]:
-    """Return ordered auto-added entity IDs still eligible and present."""
-    return list(
-        dict.fromkeys(
-            entity_id
-            for entity_id in (*previously_auto, *additions)
-            if entity_id in eligible_and_present
-        )
-    )
-
-
-def _merge_discovered_additions(
-    resolved: dict[str, Any],
-    tracked_auto: dict[str, list[str]],
-    discovered: dict[str, list[str]],
-    excluded: set[str],
-) -> dict[str, list[str]]:
-    """Append newly discovered entities and return cleaned auto-added provenance."""
-    existing_entities = {
-        entity_id
-        for key in ALL_AREA_SENSOR_KEYS
-        for entity_id in (resolved.get(key) or ())
-    }
-    resolved_auto: dict[str, list[str]] = {}
-    for key, entity_ids in discovered.items():
-        if not entity_ids:
-            continue
-        additions = [
-            entity_id
-            for entity_id in entity_ids
-            if entity_id not in excluded and entity_id not in existing_entities
-        ]
-        if additions:
-            resolved[key] = [*(resolved.get(key) or ()), *additions]
-            existing_entities.update(additions)
-        present_in_key = set(resolved.get(key) or ())
-        cleaned = _reconcile_auto_provenance(
-            tracked_auto.get(key, ()),
-            additions,
-            set(entity_ids) & present_in_key,
-        )
-        if cleaned:
-            resolved_auto[key] = cleaned
-    return resolved_auto
 
 
 def resolve_area_sensors(
@@ -805,15 +682,10 @@ def resolve_area_sensors(
     for key in excluded_type_keys:
         resolved.pop(key, None)
 
-    tracked_auto = parse_tracked_auto_sensors(
-        data, allowed_keys=ALL_AREA_SENSOR_KEYS, excluded_keys=excluded_type_keys
-    )
-    preserve_empty_key = CONF_AUTO_ADDED_SENSORS in data
-
     excluded = _resolve_all_excluded_entities(
         hass, data.get(CONF_EXCLUDED_SENSORS), data, global_options
     )
-    _strip_excluded_entities(resolved, tracked_auto, excluded)
+    _strip_entities_from_area_lists(resolved, lambda _key: excluded)
 
     enabled_domains = get_enabled_discovery_domains(data)
     if (
@@ -821,9 +693,6 @@ def resolve_area_sensors(
         or not data.get(CONF_AREA_ID)
         or not enabled_domains
     ):
-        _clear_tracked_auto_sensors(
-            resolved, tracked_auto, preserve_empty_key=preserve_empty_key
-        )
         if expand_groups:
             _expand_manual_groups(hass, resolved, excluded)
         return resolved
@@ -838,14 +707,22 @@ def resolve_area_sensors(
             global_options=global_options,
         ),
     )
-    _strip_stale_auto_sensors(resolved, tracked_auto, discovered)
     if expand_groups:
-        _expand_manual_groups(hass, resolved, excluded, tracked_auto)
-    cleaned_auto = _merge_discovered_additions(
-        resolved, tracked_auto, discovered, excluded
-    )
-    if cleaned_auto or preserve_empty_key:
-        resolved[CONF_AUTO_ADDED_SENSORS] = cleaned_auto
+        _expand_manual_groups(hass, resolved, excluded)
+    existing_entities = {
+        entity_id
+        for key in ALL_AREA_SENSOR_KEYS
+        for entity_id in (resolved.get(key) or ())
+    }
+    for key, entity_ids in discovered.items():
+        additions = [
+            entity_id
+            for entity_id in entity_ids
+            if entity_id not in excluded and entity_id not in existing_entities
+        ]
+        if additions:
+            resolved[key] = [*(resolved.get(key) or ()), *additions]
+            existing_entities.update(additions)
     return resolved
 
 

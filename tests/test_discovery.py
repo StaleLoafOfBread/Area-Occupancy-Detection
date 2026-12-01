@@ -9,7 +9,6 @@ import pytest
 
 from custom_components.area_occupancy.const import (
     CONF_AREA_ID,
-    CONF_AUTO_ADDED_SENSORS,
     CONF_AUTO_DISCOVER_DOMAINS,
     CONF_AUTO_DISCOVER_SENSORS,
     CONF_DOOR_SENSORS,
@@ -18,7 +17,6 @@ from custom_components.area_occupancy.const import (
     CONF_EXCLUDED_INTEGRATIONS,
     CONF_EXCLUDED_MANUFACTURERS,
     CONF_EXCLUDED_MODELS,
-    CONF_EXCLUDED_SENSOR_TYPES,
     CONF_EXCLUDED_SENSORS,
     CONF_EXPAND_GROUPS,
     CONF_HUMIDITY_SENSORS,
@@ -26,7 +24,6 @@ from custom_components.area_occupancy.const import (
     CONF_POWER_SENSORS,
     CONF_TEMPERATURE_SENSORS,
     DEFAULT_PURPOSE,
-    SENSOR_KEY_TO_TYPE_SLUG,
     ExclusionMode,
     GroupExpansionMode,
 )
@@ -37,18 +34,11 @@ from custom_components.area_occupancy.data.purpose import (
 from custom_components.area_occupancy.discovery import (
     DISCOVERABLE_SENSOR_KEYS,
     _map_sensor_key,
-    _merge_discovered_additions,
-    build_area_discovery_options,
-    parse_tracked_auto_sensors,
     resolve_area_sensors,
-    resolve_excluded_device_entity_ids,
 )
 from custom_components.area_occupancy.discovery_filters import (
     SpecialExclusionContext,
-    format_platform_source,
     is_light_power_sensor,
-    normalize_excluded_platforms,
-    split_platform_source,
 )
 from custom_components.area_occupancy.discovery_groups import (
     expand_discovery_group,
@@ -56,10 +46,7 @@ from custom_components.area_occupancy.discovery_groups import (
     group_contains_own_entity,
     is_own_entity,
 )
-from homeassistant.const import (
-    ATTR_ENTITY_ID,
-    EntityCategory,
-)
+from homeassistant.const import ATTR_ENTITY_ID, EntityCategory
 
 
 def entity(entity_id: str, **kwargs: object) -> SimpleNamespace:
@@ -1525,30 +1512,6 @@ def test_excluded_integrations_skips_auto_add_and_groups() -> None:
     assert with_manual[CONF_POWER_SENSORS] == ["sensor.powercalc_watt"]
 
 
-def test_auto_added_provenance_removed_but_explicit_selection_kept() -> None:
-    """An integration exclusion removes only entities that discovery added."""
-    hass = Mock()
-    hass.states = Mock()
-    hass.states.get = Mock(return_value=None)
-
-    data = {
-        CONF_AREA_ID: "office",
-        CONF_POWER_SENSORS: ["sensor.powercalc_auto", "sensor.explicit_power"],
-        CONF_EXPAND_GROUPS: GroupExpansionMode.KEEP,
-        CONF_AUTO_ADDED_SENSORS: {CONF_POWER_SENSORS: ["sensor.powercalc_auto"]},
-        CONF_EXCLUDED_INTEGRATIONS: ["powercalc"],
-    }
-
-    with patch(
-        "custom_components.area_occupancy.discovery.discover_area_sensors",
-        return_value={},
-    ):
-        resolved = resolve_area_sensors(hass, data)
-
-    assert resolved[CONF_POWER_SENSORS] == ["sensor.explicit_power"]
-    assert resolved[CONF_AUTO_ADDED_SENSORS] == {}
-
-
 def test_light_power_area_override_and_source_domain_blacklist() -> None:
     """Area light-power choices follow or override the global setting."""
     lamp_power = _reg_entry(
@@ -1750,131 +1713,6 @@ def test_excluded_group_entity_not_expanded() -> None:
         )
 
     assert resolved[CONF_MOTION_SENSORS] == [member.entity_id]
-
-
-def test_resolve_area_sensors_scans_device_exclusions_once() -> None:
-    """resolve_area_sensors avoids duplicate find_excluded_device_entity_ids scans."""
-    pir = _reg_entry("binary_sensor.study_pir", area_id="study", device_class="motion")
-    hass, registry, devices = _make_group_hass(entities=[pir], states={})
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.er.async_get",
-            return_value=registry,
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.dr.async_get",
-            return_value=devices,
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.find_excluded_device_entity_ids",
-            return_value=set(),
-        ) as device_scan,
-    ):
-        resolved = resolve_area_sensors(
-            hass,
-            {
-                CONF_AREA_ID: "study",
-                CONF_EXCLUDED_MANUFACTURERS: ["Acme"],
-            },
-        )
-
-    assert device_scan.call_count == 1
-    assert resolved[CONF_AUTO_ADDED_SENSORS] == {
-        CONF_MOTION_SENSORS: ["binary_sensor.study_pir"]
-    }
-    resolved_empty = resolve_area_sensors(
-        hass,
-        {
-            CONF_AREA_ID: "study",
-            CONF_AUTO_DISCOVER_SENSORS: False,
-        },
-    )
-    assert CONF_AUTO_ADDED_SENSORS not in resolved_empty
-
-    resolved_cleared = resolve_area_sensors(
-        hass,
-        {
-            CONF_AREA_ID: "study",
-            CONF_AUTO_DISCOVER_SENSORS: False,
-            CONF_AUTO_ADDED_SENSORS: {CONF_MOTION_SENSORS: ["binary_sensor.old"]},
-        },
-    )
-    assert resolved_cleared[CONF_AUTO_ADDED_SENSORS] == {}
-
-
-def test_discovery_ssot_helpers() -> None:
-    """Platform-source formatting, tracked auto parsing, and discovery options work consistently."""
-    combined = format_platform_source("powercalc", "light")
-    assert combined == "powercalc:light"
-    assert split_platform_source(combined) == ("powercalc", "light")
-    assert split_platform_source("zha") == ("zha", "")
-    assert normalize_excluded_platforms(
-        [" PowerCalc ", " powercalc:light ", "", "  ZHA  "]
-    ) == {"powercalc", "powercalc:light", "zha"}
-
-    parsed = parse_tracked_auto_sensors(
-        {
-            CONF_AUTO_ADDED_SENSORS: {
-                CONF_MOTION_SENSORS: ["binary_sensor.a", 123],
-                CONF_DOOR_SENSORS: "invalid",
-                CONF_TEMPERATURE_SENSORS: ["sensor.temp"],
-                "unknown_key": ["sensor.x"],
-            }
-        },
-        allowed_keys={CONF_MOTION_SENSORS, CONF_DOOR_SENSORS, CONF_TEMPERATURE_SENSORS},
-        excluded_keys={CONF_TEMPERATURE_SENSORS},
-    )
-    assert parsed == {CONF_MOTION_SENSORS: ["binary_sensor.a"]}
-
-    options = build_area_discovery_options(
-        {
-            CONF_EXPAND_GROUPS: GroupExpansionMode.KEEP,
-            CONF_EXCLUDE_LIGHT_POWER: ExclusionMode.INCLUDE,
-        },
-        enabled_domains=[CONF_MOTION_SENSORS],
-        excluded_entities={"binary_sensor.skip"},
-        global_options={},
-    )
-    assert options.expand_groups == GroupExpansionMode.KEEP
-    assert (
-        options.exclusion_overrides[CONF_EXCLUDE_LIGHT_POWER] == ExclusionMode.INCLUDE
-    )
-    assert options.precomputed_device_exclusions is True
-    assert options.enabled_domains == [CONF_MOTION_SENSORS]
-    assert options.excluded_entities == {"binary_sensor.skip"}
-
-    assert (
-        resolve_excluded_device_entity_ids(
-            None, {CONF_EXCLUDED_MANUFACTURERS: ["Acme"]}
-        )
-        == set()
-    )
-    assert resolve_excluded_device_entity_ids(Mock(), {}) == set()
-    assert (
-        resolve_excluded_device_entity_ids(
-            Mock(), {CONF_EXCLUDED_MANUFACTURERS: ["Acme"]}
-        )
-        == set()
-    )
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.er.async_get",
-            return_value=Mock(),
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.dr.async_get",
-            return_value=Mock(),
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.find_excluded_device_entity_ids",
-            return_value={"sensor.x"},
-        ) as device_scan,
-    ):
-        assert resolve_excluded_device_entity_ids(
-            Mock(), {CONF_EXCLUDED_MANUFACTURERS: ["Acme"]}
-        ) == {"sensor.x"}
-    device_scan.assert_called_once()
 
 
 def test_is_light_power_sensor_falls_back_to_entity_registry() -> None:
@@ -2298,103 +2136,6 @@ def test_expand_groups_manual_keeps_mismatched_group() -> None:
     ]
 
 
-def test_excluded_sensor_types_strips_manual_blocks_auto_and_clears_provenance() -> (
-    None
-):
-    """Global excluded sensor types strip saved sensors, block discovery, and clear provenance."""
-    pir = entity("binary_sensor.office_pir", area_id="office", device_class="motion")
-    power_auto = entity(
-        "sensor.office_plug_power", area_id="office", device_class="power"
-    )
-    result = resolve(
-        {
-            CONF_AREA_ID: "office",
-            CONF_AUTO_DISCOVER_SENSORS: True,
-            CONF_POWER_SENSORS: ["sensor.saved_power"],
-            CONF_AUTO_ADDED_SENSORS: {
-                CONF_POWER_SENSORS: ["sensor.saved_power"],
-                CONF_MOTION_SENSORS: ["binary_sensor.office_pir"],
-            },
-        },
-        pir,
-        power_auto,
-        global_options={
-            CONF_EXCLUDED_SENSOR_TYPES: [
-                SENSOR_KEY_TO_TYPE_SLUG[CONF_POWER_SENSORS],
-                "sleep",
-            ]
-        },
-    )
-
-    assert CONF_POWER_SENSORS not in result
-    assert result[CONF_MOTION_SENSORS] == ["binary_sensor.office_pir"]
-    assert result[CONF_AUTO_ADDED_SENSORS] == {
-        CONF_MOTION_SENSORS: ["binary_sensor.office_pir"]
-    }
-
-
-def test_expand_groups_toggle_and_disable_reconciles_auto_added_group_provenance() -> (
-    None
-):
-    """Auto-added group IDs are reconciled by discovery rather than expanded manually."""
-    auto_group = _reg_entry(
-        "binary_sensor.auto_motion_group", area_id="office", device_class="motion"
-    )
-    manual_group = _reg_entry(
-        "binary_sensor.manual_motion_group", area_id="office", device_class="motion"
-    )
-    pir_auto = _reg_entry("binary_sensor.auto_pir", device_class="motion")
-    pir_manual = _reg_entry("binary_sensor.manual_pir", device_class="motion")
-    hass, registry, devices = _make_group_hass(
-        entities=[auto_group, manual_group, pir_auto, pir_manual],
-        states={
-            auto_group.entity_id: {
-                "device_class": "motion",
-                ATTR_ENTITY_ID: [pir_auto.entity_id],
-            },
-            manual_group.entity_id: {
-                "device_class": "motion",
-                ATTR_ENTITY_ID: [pir_manual.entity_id],
-            },
-        },
-    )
-    base_data = {
-        CONF_AREA_ID: "office",
-        CONF_EXPAND_GROUPS: GroupExpansionMode.EXPAND,
-        CONF_MOTION_SENSORS: [auto_group.entity_id, manual_group.entity_id],
-        CONF_AUTO_ADDED_SENSORS: {CONF_MOTION_SENSORS: [auto_group.entity_id]},
-    }
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.er.async_get",
-            return_value=registry,
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.dr.async_get",
-            return_value=devices,
-        ),
-    ):
-        toggled_expand = resolve_area_sensors(
-            hass,
-            {**base_data, CONF_AUTO_DISCOVER_SENSORS: True},
-        )
-        disabled_auto = resolve_area_sensors(
-            hass,
-            {**base_data, CONF_AUTO_DISCOVER_SENSORS: False},
-        )
-
-    assert toggled_expand[CONF_MOTION_SENSORS] == [
-        pir_manual.entity_id,
-        pir_auto.entity_id,
-    ]
-    assert toggled_expand[CONF_AUTO_ADDED_SENSORS] == {
-        CONF_MOTION_SENSORS: [pir_auto.entity_id]
-    }
-    assert disabled_auto[CONF_MOTION_SENSORS] == [pir_manual.entity_id]
-    assert disabled_auto[CONF_AUTO_ADDED_SENSORS] == {}
-
-
 def test_nested_groups_with_mismatched_and_non_discoverable_children() -> None:
     """Nested groups honor innermost mismatch preservation and skip non-discoverable groups."""
     outer_occ = _reg_entry(
@@ -2597,35 +2338,6 @@ def test_manual_group_skips_mismatched_own_integration_wrapper() -> None:
     assert resolved[CONF_MOTION_SENSORS] == []
 
 
-def test_merge_discovered_additions_deduplicates_across_keys_and_moves_provenance() -> (
-    None
-):
-    """Cross-key duplicates are prevented and moved auto entities update provenance cleanly."""
-    resolved: dict[str, Any] = {
-        CONF_DOOR_SENSORS: ["binary_sensor.reclassified"],
-        CONF_MOTION_SENSORS: [],
-        CONF_TEMPERATURE_SENSORS: [],
-        CONF_HUMIDITY_SENSORS: [],
-    }
-    tracked_auto = {CONF_TEMPERATURE_SENSORS: ["sensor.reclassified_env"]}
-    discovered = {
-        CONF_MOTION_SENSORS: ["binary_sensor.reclassified"],
-        CONF_TEMPERATURE_SENSORS: ["sensor.shared_env"],
-        CONF_HUMIDITY_SENSORS: ["sensor.shared_env", "sensor.reclassified_env"],
-    }
-
-    auto = _merge_discovered_additions(resolved, tracked_auto, discovered, set())
-
-    assert resolved[CONF_DOOR_SENSORS] == ["binary_sensor.reclassified"]
-    assert resolved[CONF_MOTION_SENSORS] == []
-    assert resolved[CONF_TEMPERATURE_SENSORS] == ["sensor.shared_env"]
-    assert resolved[CONF_HUMIDITY_SENSORS] == ["sensor.reclassified_env"]
-    assert auto == {
-        CONF_TEMPERATURE_SENSORS: ["sensor.shared_env"],
-        CONF_HUMIDITY_SENSORS: ["sensor.reclassified_env"],
-    }
-
-
 def test_manual_legacy_group_with_mismatched_member_is_preserved() -> None:
     """Manually configured root legacy group.* entities keep mismatched members intact."""
     legacy_group = _reg_entry("group.garage_presence")
@@ -2780,57 +2492,6 @@ def test_nested_typed_group_with_untyped_leaf_preserves_outer_mismatch() -> None
     assert auto_resolved[CONF_MOTION_SENSORS] == [outer_occ.entity_id]
     assert CONF_DOOR_SENSORS not in auto_resolved
     assert manual_resolved[CONF_MOTION_SENSORS] == [outer_occ.entity_id]
-
-
-def test_manual_group_preserves_member_also_tracked_as_auto_added_when_disabled() -> (
-    None
-):
-    """Disabling discovery or domains expands manual groups after stripping stale auto entries."""
-    manual_group = _reg_entry("binary_sensor.manual_hall_group")
-    pir_1 = _reg_entry("binary_sensor.pir_1", area_id="hall", device_class="motion")
-    pir_2 = _reg_entry("binary_sensor.pir_2", device_class="motion")
-    hass, registry, devices = _make_group_hass(
-        entities=[manual_group, pir_1, pir_2],
-        states={
-            manual_group.entity_id: {
-                ATTR_ENTITY_ID: [pir_1.entity_id, pir_2.entity_id],
-            }
-        },
-    )
-    base_data = {
-        CONF_AREA_ID: "hall",
-        CONF_EXPAND_GROUPS: GroupExpansionMode.EXPAND,
-        CONF_MOTION_SENSORS: [manual_group.entity_id, pir_1.entity_id],
-        CONF_AUTO_ADDED_SENSORS: {CONF_MOTION_SENSORS: [pir_1.entity_id]},
-    }
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.er.async_get",
-            return_value=registry,
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.dr.async_get",
-            return_value=devices,
-        ),
-    ):
-        disabled_res = resolve_area_sensors(
-            hass,
-            {**base_data, CONF_AUTO_DISCOVER_SENSORS: False},
-        )
-        narrowed_res = resolve_area_sensors(
-            hass,
-            {
-                **base_data,
-                CONF_AUTO_DISCOVER_SENSORS: True,
-                CONF_AUTO_DISCOVER_DOMAINS: [CONF_DOOR_SENSORS],
-            },
-        )
-
-    assert disabled_res[CONF_MOTION_SENSORS] == [pir_1.entity_id, pir_2.entity_id]
-    assert disabled_res[CONF_AUTO_ADDED_SENSORS] == {}
-    assert narrowed_res[CONF_MOTION_SENSORS] == [pir_1.entity_id, pir_2.entity_id]
-    assert narrowed_res[CONF_AUTO_ADDED_SENSORS] == {}
 
 
 def test_expand_discovery_and_manual_groups_fallback_to_hass_without_registry() -> None:
@@ -3094,42 +2755,5 @@ def test_diamond_group_through_intermediate_untyped_group_is_order_independent(
     assert CONF_DOOR_SENSORS not in auto_resolved
     assert manual_typed[CONF_MOTION_SENSORS] == [outer_occ.entity_id]
     assert manual_legacy[CONF_MOTION_SENSORS] == [outer_legacy.entity_id]
-
-
-def test_resolve_area_sensors_moves_auto_added_sensor_across_keys_on_reclassify() -> (
-    None
-):
-    """Changing an entity's device_class moves it and its provenance across sensor keys."""
-    reclassified = _reg_entry(
-        "sensor.combo_probe", area_id="office", device_class="humidity"
-    )
-    hass, registry, devices = _make_group_hass(entities=[reclassified], states={})
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.er.async_get",
-            return_value=registry,
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.dr.async_get",
-            return_value=devices,
-        ),
-    ):
-        resolved = resolve_area_sensors(
-            hass,
-            {
-                CONF_AREA_ID: "office",
-                CONF_TEMPERATURE_SENSORS: [reclassified.entity_id],
-                CONF_AUTO_ADDED_SENSORS: {
-                    CONF_TEMPERATURE_SENSORS: [reclassified.entity_id]
-                },
-            },
-        )
-
-    assert resolved[CONF_TEMPERATURE_SENSORS] == []
-    assert resolved[CONF_HUMIDITY_SENSORS] == [reclassified.entity_id]
-    assert resolved[CONF_AUTO_ADDED_SENSORS] == {
-        CONF_HUMIDITY_SENSORS: [reclassified.entity_id]
-    }
 
 

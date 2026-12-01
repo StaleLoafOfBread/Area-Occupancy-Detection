@@ -72,7 +72,7 @@ Person tracking never does either of these, only the away mode entity. Don't dri
 
 ### Step 2: Motion Sensors
 
-Configure motion and presence sensors for the area. At least one motion sensor is required, either discovered automatically or selected here. The form separates **Auto-added (read-only)** sensors from **Explicitly selected** sensors. Automatic sensors are listed but cannot be changed in the form; use the discovery settings or exclusions in Area Basics to remove them. Use the editable explicit selector for manual additions.
+Configure motion and presence sensors for the area. At least one motion sensor is required. You can also adjust:
 
 - **Motion Weight**: How much influence motion sensors have on the calculation
 - **Motion Timeout**: How long a PIR-style motion sensor keeps counting in full after it turns off, before the area starts to clear (default 90 seconds). The same time is learned as occupied. Sensors that hold "on" while someone is there, such as most mmWave sensors, are not extended; each sensor's own history decides which kind it is.
@@ -81,7 +81,7 @@ Configure motion and presence sensors for the area. At least one motion sensor i
 
 ![One page per kind of sensor](../images/config_area_sensors_menu.png)
 
-Configure optional sensors in the **Sensors** section. Auto-added sensors appear alongside each group as read-only fields (**Auto-added — ...**) and cannot be changed directly; use the discovery settings or exclusions in **Area Basics** to remove them. Choose only [sensors](../features/sensors.md) that are relevant to the area:
+Configure optional sensors grouped into collapsible sections. You only need to add [sensors](../features/sensors.md) that are relevant to the area:
 
 - **Windows, Doors & Covers**: Door sensors, window sensors, cover entities with active state configuration
 - **Media Players**: Media devices with active state selection
