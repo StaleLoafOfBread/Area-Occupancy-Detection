@@ -8,7 +8,11 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from custom_components.area_occupancy.const import CONF_SLEEP_END, CONF_SLEEP_START
+from custom_components.area_occupancy.const import (
+    CONF_SLEEP_END,
+    CONF_SLEEP_START,
+    DEFAULT_BUTTON_PULSE_DURATION,
+)
 from custom_components.area_occupancy.coordinator import AreaOccupancyCoordinator
 from custom_components.area_occupancy.data.decay import Decay
 from custom_components.area_occupancy.data.entity import (
@@ -495,6 +499,68 @@ class TestEntityPropertiesAndMethods:
             assert entity.evidence is expected_evidence
         finally:
             object.__setattr__(coordinator.hass, "states", original_states)
+
+    def test_button_state_change_is_short_lived_presence_evidence(
+        self, coordinator: AreaOccupancyCoordinator
+    ) -> None:
+        """A state-reported button press uses the configured presence window."""
+        entity = create_test_entity(
+            entity_type=EntityType(InputType.BUTTON),
+            coordinator=coordinator,
+        )
+
+        assert entity.evidence is False
+        pressed_at = dt_util.utcnow()
+        _set_states_get(
+            coordinator.hass,
+            lambda _: Mock(state=pressed_at.isoformat()),
+        )
+        assert entity.has_new_evidence() is True
+        assert entity.evidence is True
+        assert entity.decay.is_decaying is True
+
+        entity.press_recorded_at = dt_util.utcnow() - timedelta(
+            seconds=DEFAULT_BUTTON_PULSE_DURATION + 1
+        )
+        assert entity.evidence is False
+
+    def test_button_state_change_can_be_ignored_when_area_is_occupied(
+        self, coordinator: AreaOccupancyCoordinator
+    ) -> None:
+        """An ignored button press must not create presence evidence."""
+        entity = create_test_entity(
+            entity_type=EntityType(InputType.BUTTON),
+            coordinator=coordinator,
+        )
+        pressed_at = dt_util.utcnow()
+        _set_states_get(
+            coordinator.hass,
+            lambda _: Mock(state=pressed_at.isoformat()),
+        )
+
+        assert entity.has_new_evidence(count_button_press=False) is False
+        assert entity.evidence is False
+
+    def test_stale_button_state_change_does_not_start_decay(
+        self, coordinator: AreaOccupancyCoordinator
+    ) -> None:
+        """A restored old button timestamp must not count as a new press."""
+        entity = create_test_entity(
+            entity_type=EntityType(InputType.BUTTON),
+            coordinator=coordinator,
+        )
+        pressed_at = dt_util.utcnow() - timedelta(
+            seconds=DEFAULT_BUTTON_PULSE_DURATION + 1
+        )
+        _set_states_get(
+            coordinator.hass,
+            lambda _: Mock(state=pressed_at.isoformat()),
+        )
+
+        assert entity.has_new_evidence() is False
+        assert entity.press_recorded_at is None
+        assert entity.evidence is False
+        assert entity.decay.is_decaying is False
 
     def test_has_new_evidence_transitions(
         self, coordinator: AreaOccupancyCoordinator
@@ -3376,3 +3442,75 @@ class TestOffline:
             entity.state_provider = lambda _eid: None  # gone from HA
 
         assert entity.offline is offline
+
+
+class TestEntityDeviceId:
+    """``Entity.device_id`` names the physical device a channel belongs to."""
+
+    def test_reads_the_device_from_the_entity_registry(
+        self, coordinator: AreaOccupancyCoordinator
+    ) -> None:
+        """Two channels of one device resolve to the same device id."""
+        from pytest_homeassistant_custom_component.common import (  # noqa: PLC0415
+            MockConfigEntry,
+        )
+
+        from homeassistant.helpers import (  # noqa: PLC0415
+            device_registry as dr,
+            entity_registry as er,
+        )
+
+        hass = coordinator.hass
+        device_owner = MockConfigEntry(domain="test")
+        device_owner.add_to_hass(hass)
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=device_owner.entry_id,
+            identifiers={("test", "presence_sensor")},
+        )
+        entity_registry = er.async_get(hass)
+        movement = entity_registry.async_get_or_create(
+            "binary_sensor", "test", "presence_movement", device_id=device.id
+        )
+        occupancy = entity_registry.async_get_or_create(
+            "binary_sensor", "test", "presence_occupancy", device_id=device.id
+        )
+
+        assert (
+            create_test_entity(
+                entity_id=movement.entity_id, coordinator=coordinator
+            ).device_id
+            == device.id
+        )
+        assert (
+            create_test_entity(
+                entity_id=occupancy.entity_id, coordinator=coordinator
+            ).device_id
+            == device.id
+        )
+
+    def test_none_without_a_registry_entry(
+        self, coordinator: AreaOccupancyCoordinator
+    ) -> None:
+        """An entity the registry doesn't know has no device."""
+        entity = create_test_entity(
+            entity_id="binary_sensor.not_registered", coordinator=coordinator
+        )
+        assert entity.device_id is None
+
+    def test_none_for_state_provider_instances(self) -> None:
+        """Without hass there is no registry to read."""
+        entity = Entity(
+            entity_id="binary_sensor.provided",
+            type=EntityType(
+                input_type=InputType.MOTION,
+                weight=1.0,
+                prob_given_true=0.95,
+                prob_given_false=0.005,
+                active_states=[STATE_ON],
+            ),
+            prob_given_true=0.95,
+            prob_given_false=0.005,
+            decay=Decay(half_life=60.0),
+            state_provider=lambda _entity_id: None,
+        )
+        assert entity.device_id is None
