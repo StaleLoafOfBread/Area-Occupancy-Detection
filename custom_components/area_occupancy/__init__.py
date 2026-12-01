@@ -76,7 +76,6 @@ from .db.schema import (
     OccupiedIntervalsCache,
     Priors,
 )
-from .discovery import async_track_discovery, async_trigger_area_discoveries
 from .migrations import async_migrate_entry
 from .service import async_setup_services, async_unload_services
 
@@ -218,12 +217,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if "_services_setup" not in hass.data:
             hass.data["_services_setup"] = {}
         hass.data["_services_setup"][DOMAIN] = True
-
-    async def refresh_discovered_inputs() -> None:
-        await _async_entry_updated(hass, entry, trigger_discoveries=False)
-
-    async_track_discovery(hass, entry, refresh_discovered_inputs)
-    async_trigger_area_discoveries(hass)
 
     # Add update listener
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
@@ -752,9 +745,7 @@ def _configured_and_loaded_area_ids(
     return configured, loaded
 
 
-async def _async_entry_updated(
-    hass: HomeAssistant, entry: ConfigEntry, *, trigger_discoveries: bool = True
-) -> None:
+async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle config entry update.
 
     Detects whether the area structure changed (add/remove) or just settings
@@ -823,5 +814,3 @@ async def _async_entry_updated(
                 _LOGGER.exception("Failed to save updated area entities to database")
         await coordinator.async_request_refresh()
         _async_sync_wasp_deprecation_issue(hass, coordinator)
-    if trigger_discoveries:
-        async_trigger_area_discoveries(hass)

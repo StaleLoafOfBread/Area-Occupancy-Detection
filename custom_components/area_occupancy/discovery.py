@@ -2,46 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
-import contextlib
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, Final, cast
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.group import DOMAIN as GROUP_DOMAIN
 from homeassistant.components.sensor import SensorDeviceClass
-from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEntry
-from homeassistant.const import (
-    ATTR_AREA_ID,
-    ATTR_DEVICE_CLASS,
-    ATTR_DEVICE_ID,
-    ATTR_ENTITY_ID,
-    ATTR_ICON,
-    ATTR_ID,
-    ATTR_MANUFACTURER,
-    ATTR_MODEL,
-    ATTR_NAME,
-    CONF_SOURCE,
-    CONF_UNIQUE_ID,
-    EVENT_HOMEASSISTANT_STARTED,
-    Platform,
-)
-from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers import (
-    area_registry as ar,
-    device_registry as dr,
-    discovery_flow,
-    entity_registry as er,
-)
-from homeassistant.helpers.event import async_call_later
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .config_helpers import (
-    is_active_config_entry,
-    iter_area_subentries,
-    resolve_exclusion_enabled,
-    resolve_group_expansion_enabled,
-)
+from .config_helpers import resolve_exclusion_enabled, resolve_group_expansion_enabled
 from .const import (
     ALL_AREA_SENSOR_KEYS,
     CONF_AIR_QUALITY_SENSORS,
@@ -52,7 +24,6 @@ from .const import (
     CONF_CO2_SENSORS,
     CONF_CO_SENSORS,
     CONF_COVER_SENSORS,
-    CONF_DECAY_HALF_LIFE,
     CONF_DOOR_SENSORS,
     CONF_EXCLUDE_LIGHT_POWER,
     CONF_EXCLUDE_OCCUPANCY_SUBZONES,
@@ -71,7 +42,6 @@ from .const import (
     CONF_PM25_SENSORS,
     CONF_POWER_SENSORS,
     CONF_PRESSURE_SENSORS,
-    CONF_PURPOSE,
     CONF_SOUND_PRESSURE_SENSORS,
     CONF_TEMPERATURE_SENSORS,
     CONF_VOC_SENSORS,
@@ -79,14 +49,10 @@ from .const import (
     DEFAULT_AREA_EXCLUSION_SETTING,
     DEFAULT_AREA_EXPAND_GROUPS,
     DEFAULT_AUTO_DISCOVER_SENSORS,
-    DEFAULT_DECAY_HALF_LIFE,
     DEFAULT_GLOBAL_EXPAND_GROUPS,
     DISCOVERY_EXCLUSION_RULES,
-    DISCOVERY_UNIQUE_ID_PREFIX,
-    DOMAIN,
     TYPE_SLUG_TO_SENSOR_KEY,
 )
-from .data.purpose import infer_purpose_from_name
 from .discovery_filters import (
     MOTION_BINARY_DEVICE_CLASSES,
     SpecialExclusionContext,
@@ -160,39 +126,9 @@ _KEY_EXPECTED_DOMAINS: Final[dict[str, str]] = {
     **{key: domain for domain, key in _DOMAINS.items()},
 }
 
-_DISCOVERY_DEBOUNCE_SECONDS: Final = 1
-_DISCOVERY_KEY_VERSION: Final = 1
 _ATTR_ORIGINAL_DEVICE_CLASS: Final = "original_device_class"
 _ATTR_DISABLED_BY: Final = "disabled_by"
 _ATTR_ENTITY_CATEGORY: Final = "entity_category"
-_RELEVANT_REGISTRY_CHANGE_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        ATTR_AREA_ID,
-        ATTR_DEVICE_ID,
-        ATTR_DEVICE_CLASS,
-        ATTR_MANUFACTURER,
-        ATTR_MODEL,
-        _ATTR_ORIGINAL_DEVICE_CLASS,
-        _ATTR_DISABLED_BY,
-        _ATTR_ENTITY_CATEGORY,
-        ATTR_ENTITY_ID,
-    }
-)
-_EVENT_KEY_ACTION: Final = "action"
-_EVENT_ACTION_UPDATE: Final = "update"
-_EVENT_KEY_CHANGES: Final = "changes"
-_FLOW_KEY_CONTEXT: Final = "context"
-_FLOW_KEY_ID: Final = "flow_id"
-
-_ATTR_CONFIG: Final = "config"
-_ATTR_LANGUAGE: Final = "language"
-_ATTR_ALIASES: Final = "aliases"
-_ATTR_ASYNC_LIST_AREAS: Final = "async_list_areas"
-_ATTR_AREAS: Final = "areas"
-_ATTR_ASYNC_PROGRESS_BY_HANDLER: Final = "async_progress_by_handler"
-_ATTR_CONFIG_ENTRIES: Final = "config_entries"
-_ATTR_FLOW: Final = "flow"
-_ATTR_DATA: Final = "data"
 
 
 @dataclass(frozen=True, slots=True)
@@ -913,360 +849,3 @@ def resolve_area_sensors(
     return resolved
 
 
-def area_discovery_unique_id(area_id: str) -> str:
-    """Return the unique ID used by discovery flows for an HA area."""
-    return f"{DISCOVERY_UNIQUE_ID_PREFIX}{area_id}"
-
-
-def _extract_area_purpose_hints(
-    hass: HomeAssistant,
-    area_id: str,
-    area_name: str | None,
-    area_entry: ar.AreaEntry | None,
-) -> _AreaPurposeHints:
-    """Extract normalized name, language, icon, and alias hints for an area."""
-    if area_entry is None:
-        with contextlib.suppress(AttributeError, KeyError, RuntimeError, TypeError):
-            area_entry = ar.async_get(hass).async_get_area(area_id)
-
-    if area_name is None:
-        raw_entry_name = getattr(area_entry, ATTR_NAME, None) if area_entry else None
-        resolved_name = (
-            raw_entry_name
-            if isinstance(raw_entry_name, str) and raw_entry_name
-            else area_id
-        )
-    else:
-        resolved_name = area_name
-
-    raw_language = getattr(getattr(hass, _ATTR_CONFIG, None), _ATTR_LANGUAGE, None)
-    language = raw_language if isinstance(raw_language, str) else None
-    raw_icon = getattr(area_entry, ATTR_ICON, None) if area_entry else None
-    icon = raw_icon if isinstance(raw_icon, str) else None
-    raw_aliases = getattr(area_entry, _ATTR_ALIASES, None) if area_entry else None
-    aliases: list[str] | None = (
-        [
-            alias
-            for alias in cast("Iterable[Any]", raw_aliases)
-            if isinstance(alias, str)
-        ]
-        if isinstance(raw_aliases, (set, list, tuple, frozenset))
-        else None
-    )
-    return _AreaPurposeHints(
-        area_name=resolved_name,
-        language=language,
-        icon=icon,
-        aliases=aliases,
-    )
-
-
-def build_suggested_area_config(
-    hass: HomeAssistant,
-    area_id: str,
-    area_name: str | None = None,
-    *,
-    area_entry: ar.AreaEntry | None = None,
-) -> dict[str, Any]:
-    """Build a suggested initial configuration dict for a Home Assistant area."""
-    hints = _extract_area_purpose_hints(hass, area_id, area_name, area_entry)
-    return {
-        CONF_AREA_ID: area_id,
-        CONF_PURPOSE: infer_purpose_from_name(
-            hints.area_name,
-            language=hints.language,
-            icon=hints.icon,
-            aliases=hints.aliases,
-        ),
-        CONF_AUTO_DISCOVER_SENSORS: DEFAULT_AUTO_DISCOVER_SENSORS,
-        CONF_AUTO_DISCOVER_DOMAINS: list(DISCOVERABLE_SENSOR_KEYS),
-        CONF_EXPAND_GROUPS: DEFAULT_AREA_EXPAND_GROUPS,
-        **{
-            rule.config_key: DEFAULT_AREA_EXCLUSION_SETTING
-            for rule in DISCOVERY_EXCLUSION_RULES
-        },
-        CONF_DECAY_HALF_LIFE: DEFAULT_DECAY_HALF_LIFE,
-    }
-
-
-def _iter_sorted_areas(hass: HomeAssistant) -> list[Any]:
-    """Return Home Assistant area registry entries sorted case-insensitively by name."""
-    try:
-        area_reg = ar.async_get(hass)
-    except (AttributeError, KeyError, RuntimeError, TypeError):
-        return []
-    list_areas = getattr(area_reg, _ATTR_ASYNC_LIST_AREAS, None)
-    areas_attr: Any = getattr(area_reg, _ATTR_AREAS, None)
-    raw_areas: Iterable[Any] = (
-        cast("Iterable[Any]", list_areas())
-        if callable(list_areas)
-        else (
-            cast("Mapping[Any, Any]", areas_attr).values()
-            if isinstance(areas_attr, Mapping)
-            else ()
-        )
-    )
-    return sorted(
-        raw_areas,
-        key=lambda area: str(
-            getattr(area, ATTR_NAME, None) or getattr(area, ATTR_ID, "")
-        ).lower(),
-    )
-
-
-def discover_eligible_areas(
-    hass: HomeAssistant,
-    excluded_area_ids: set[str] | None = None,
-    global_options: Mapping[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Return suggested configs for unconfigured HA areas with motion sensors."""
-    global_opts = global_options or {}
-    excluded_devices = resolve_excluded_device_entity_ids(hass, {}, global_opts)
-    motion_options = AreaDiscoveryOptions(
-        enabled_domains=(CONF_MOTION_SENSORS,),
-        excluded_entities=excluded_devices,
-        global_options=global_opts,
-        precomputed_device_exclusions=True,
-    )
-    suggestions: list[dict[str, Any]] = []
-    for area in _iter_sorted_areas(hass):
-        area_id = getattr(area, ATTR_ID, None)
-        if (
-            not isinstance(area_id, str)
-            or not area_id
-            or (excluded_area_ids and area_id in excluded_area_ids)
-        ):
-            continue
-        discovered = discover_area_sensors(
-            hass,
-            area_id,
-            options=motion_options,
-        )
-        if discovered.get(CONF_MOTION_SENSORS):
-            raw_area_name = getattr(area, ATTR_NAME, None)
-            suggestions.append(
-                build_suggested_area_config(
-                    hass,
-                    area_id,
-                    raw_area_name if isinstance(raw_area_name, str) else None,
-                    area_entry=area,
-                )
-            )
-    return suggestions
-
-
-def _collect_entry_state(
-    entries: Iterable[ConfigEntry],
-) -> tuple[set[str], set[str], ConfigEntry | None]:
-    """Extract configured area IDs, ignored discovery UIDs, and active entry."""
-    configured_area_ids: set[str] = set()
-    ignored_unique_ids: set[str] = set()
-    active_entry: ConfigEntry | None = None
-
-    for entry in entries:
-        if not is_active_config_entry(entry):
-            if entry.unique_id:
-                ignored_unique_ids.add(str(entry.unique_id))
-            continue
-        if active_entry is None:
-            active_entry = entry
-        for _, data in iter_area_subentries(entry):
-            if area_id := data.get(CONF_AREA_ID):
-                configured_area_ids.add(str(area_id))
-
-    return configured_area_ids, ignored_unique_ids, active_entry
-
-
-def _abort_stale_discovery_flows(
-    flow_mgr: Any,
-    eligible_ids: set[str],
-    ignored_unique_ids: set[str],
-) -> None:
-    """Abort in-progress area discovery flows that are no longer eligible."""
-    if flow_mgr is None or not hasattr(flow_mgr, _ATTR_ASYNC_PROGRESS_BY_HANDLER):
-        return
-    in_progress = flow_mgr.async_progress_by_handler(DOMAIN)
-    if not isinstance(in_progress, list):
-        return
-    for flow in cast("list[dict[str, Any]]", in_progress):
-        context = flow.get(_FLOW_KEY_CONTEXT, {})
-        if context.get(CONF_SOURCE) != SOURCE_INTEGRATION_DISCOVERY:
-            continue
-        uid = str(context.get(CONF_UNIQUE_ID) or "")
-        if not uid.startswith(DISCOVERY_UNIQUE_ID_PREFIX):
-            continue
-        flow_area_id = uid.removeprefix(DISCOVERY_UNIQUE_ID_PREFIX)
-        if flow_area_id not in eligible_ids or uid in ignored_unique_ids:
-            flow_mgr.async_abort(flow[_FLOW_KEY_ID])
-
-
-def _create_area_discovery_flows(
-    hass: HomeAssistant,
-    eligible: Iterable[Mapping[str, Any]],
-    ignored_unique_ids: set[str],
-) -> None:
-    """Trigger Home Assistant discovery flows for eligible unconfigured areas."""
-    if not isinstance(getattr(hass, _ATTR_DATA, None), dict):
-        return
-    for cfg in eligible:
-        area_id = cfg[CONF_AREA_ID]
-        if area_discovery_unique_id(area_id) in ignored_unique_ids:
-            continue
-        discovery_flow.async_create_flow(
-            hass,
-            DOMAIN,
-            context={CONF_SOURCE: SOURCE_INTEGRATION_DISCOVERY},
-            data={CONF_AREA_ID: area_id},
-            discovery_key=discovery_flow.DiscoveryKey(
-                domain=DOMAIN, key=area_id, version=_DISCOVERY_KEY_VERSION
-            ),
-        )
-
-
-@callback
-def async_trigger_area_discoveries(hass: HomeAssistant) -> None:
-    """Create discovery flows for eligible unconfigured areas and abort stale ones."""
-    config_entries = getattr(hass, _ATTR_CONFIG_ENTRIES, None)
-    if config_entries is None:
-        return
-    entries = config_entries.async_entries(DOMAIN)
-    if not isinstance(entries, list):
-        return
-
-    configured_area_ids, ignored_unique_ids, active_entry = _collect_entry_state(
-        cast("list[ConfigEntry]", entries)
-    )
-    ignored_area_ids = {
-        uid.removeprefix(DISCOVERY_UNIQUE_ID_PREFIX)
-        for uid in ignored_unique_ids
-        if uid.startswith(DISCOVERY_UNIQUE_ID_PREFIX)
-    }
-    eligible = discover_eligible_areas(
-        hass,
-        excluded_area_ids=configured_area_ids | ignored_area_ids,
-        global_options=active_entry.options if active_entry else None,
-    )
-    eligible_ids = {cfg[CONF_AREA_ID] for cfg in eligible}
-
-    _abort_stale_discovery_flows(
-        getattr(config_entries, _ATTR_FLOW, None),
-        eligible_ids,
-        ignored_unique_ids,
-    )
-    _create_area_discovery_flows(hass, eligible, ignored_unique_ids)
-
-
-def _has_discovery_enabled(entry: ConfigEntry) -> bool:
-    """Return True when at least one area subentry enables auto-discovery."""
-    return any(
-        is_auto_discovery_enabled(data) for _, data in iter_area_subentries(entry)
-    )
-
-
-def _is_relevant_registry_event(event: Event[Any]) -> bool:
-    """Return True when a registry event can alter area sensor discovery."""
-    if event.data.get(_EVENT_KEY_ACTION) != _EVENT_ACTION_UPDATE:
-        return True
-    return bool(
-        _RELEVANT_REGISTRY_CHANGE_KEYS.intersection(
-            event.data.get(_EVENT_KEY_CHANGES, {})
-        )
-    )
-
-
-class _DiscoveryRefreshDebouncer:
-    """Coalesce bursts of Home Assistant registry updates into one refresh."""
-
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        refresh: Callable[[], Awaitable[None]],
-    ) -> None:
-        self._hass = hass
-        self._refresh = refresh
-        self._cancel_pending: Callable[[], None] | None = None
-        self._pending_input_refresh = False
-        self._pending_area_discovery = False
-
-    async def _run_refresh(self, _now: datetime) -> None:
-        run_input_refresh = self._pending_input_refresh
-        run_area_discovery = self._pending_area_discovery
-        self._cancel_pending = None
-        self._pending_input_refresh = False
-        self._pending_area_discovery = False
-        if run_input_refresh:
-            await self._refresh()
-        if run_area_discovery:
-            async_trigger_area_discoveries(self._hass)
-
-    @callback
-    def schedule(
-        self,
-        *,
-        refresh_inputs: bool = False,
-        trigger_area_discovery: bool = True,
-    ) -> None:
-        """Schedule a debounced discovery update, coalescing pending flags."""
-        self._pending_input_refresh = self._pending_input_refresh or refresh_inputs
-        self._pending_area_discovery = (
-            self._pending_area_discovery or trigger_area_discovery
-        )
-        if not self._pending_input_refresh and not self._pending_area_discovery:
-            return
-        if self._cancel_pending is not None:
-            self._cancel_pending()
-        self._cancel_pending = async_call_later(
-            self._hass, _DISCOVERY_DEBOUNCE_SECONDS, self._run_refresh
-        )
-
-    @callback
-    def cancel(self) -> None:
-        """Cancel any scheduled discovery refresh timer."""
-        if self._cancel_pending is not None:
-            self._cancel_pending()
-            self._cancel_pending = None
-        self._pending_input_refresh = False
-        self._pending_area_discovery = False
-
-
-@callback
-def async_track_discovery(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    refresh: Callable[[], Awaitable[None]],
-) -> None:
-    """Refresh automatic inputs after registry changes, coalescing event bursts."""
-    debouncer = _DiscoveryRefreshDebouncer(hass, refresh)
-
-    @callback
-    def registry_changed(event: Event[Any]) -> None:
-        if _is_relevant_registry_event(event):
-            debouncer.schedule(
-                refresh_inputs=_has_discovery_enabled(entry),
-                trigger_area_discovery=True,
-            )
-
-    @callback
-    def ha_started(_event: Event[Any]) -> None:
-        debouncer.schedule(
-            refresh_inputs=_has_discovery_enabled(entry),
-            trigger_area_discovery=True,
-        )
-
-    @callback
-    def area_registry_changed(_event: Event[Any]) -> None:
-        debouncer.schedule(refresh_inputs=False, trigger_area_discovery=True)
-
-    entry.async_on_unload(debouncer.cancel)
-    entry.async_on_unload(
-        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, registry_changed)
-    )
-    entry.async_on_unload(
-        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, registry_changed)
-    )
-    entry.async_on_unload(
-        hass.bus.async_listen(EVENT_HOMEASSISTANT_STARTED, ha_started)
-    )
-    entry.async_on_unload(
-        hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, area_registry_changed)
-    )

@@ -26,7 +26,6 @@ from homeassistant.const import (
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN: Final = "area_occupancy"
-INTEGRATION_TITLE: Final = "Area Occupancy Detection"
 DEFAULT_LANGUAGE: Final = "en"
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SENSOR]
 
@@ -253,7 +252,6 @@ DEFAULT_EXCLUDED_MODELS: Final[tuple[str, ...]] = ()
 DEFAULT_GLOBAL_EXPAND_GROUPS: Final[bool] = True
 DEFAULT_AREA_EXPAND_GROUPS: Final[GroupExpansionMode] = GroupExpansionMode.FOLLOW_GLOBAL
 # Persisted ConfigEntry.unique_id prefix for discovered areas; keep independent of UI menu prefixes.
-DISCOVERY_UNIQUE_ID_PREFIX: Final[str] = "area_"
 DEFAULT_THRESHOLD: Final = 50.0
 DEFAULT_PURPOSE: Final = "social"  # Default area purpose
 DEFAULT_DECAY_ENABLED: Final = True

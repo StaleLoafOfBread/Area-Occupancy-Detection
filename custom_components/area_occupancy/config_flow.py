@@ -13,7 +13,7 @@ import json
 import logging
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast, override
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 import voluptuous as vol
 
@@ -245,7 +245,6 @@ from .const import (
     DISCOVERY_EXCLUSION_RULES,
     DOMAIN,
     DURATION_FIELDS,
-    INTEGRATION_TITLE,
     MAX_PROBABILITY,
     MIN_PROBABILITY,
     SENSOR_KEY_TO_TYPE_SLUG,
@@ -268,13 +267,9 @@ from .data.purpose import (
 from .discovery import (
     ALL_AREA_SENSOR_KEYS,
     DISCOVERABLE_SENSOR_KEYS,
-    area_discovery_unique_id,
-    async_trigger_area_discoveries,
     build_area_discovery_options,
-    build_suggested_area_config,
     collect_excluded_sensor_ids,
     discover_area_sensors,
-    discover_eligible_areas,
     get_enabled_discovery_domains,
     is_auto_discovery_enabled,
     parse_tracked_auto_sensors,
@@ -3076,18 +3071,6 @@ class BaseOccupancyFlow(_FlowBase):
             areas = self._get_wizard_areas()
             area = find_area_by_id(areas, self._area_being_edited)
             self._area_config_draft = area.copy() if area else {}
-        elif getattr(self, "hass", None):
-            configured_ids = {
-                str(a.get(CONF_AREA_ID))
-                for a in self._get_wizard_areas()
-                if a.get(CONF_AREA_ID)
-            }
-            eligible = discover_eligible_areas(
-                self.hass,
-                excluded_area_ids=configured_ids,
-                global_options=self._get_global_options(),
-            )
-            self._area_config_draft = eligible[0] if eligible else {}
         else:
             self._area_config_draft = {}
 
@@ -4103,155 +4086,6 @@ class AreaOccupancyConfigFlow(ConfigFlow, BaseOccupancyFlow, domain=DOMAIN):
         self._area_to_remove = None
         return await self.async_step_user()
 
-    def _resolve_discovered_area_context(
-        self, area_id: str
-    ) -> tuple[str | None, ConfigEntry | None, ConfigFlowResult | None]:
-        """Validate a discovered area ID and return ``(area_name, active_entry, abort)``."""
-        if not area_id:
-            return None, None, self.async_abort(reason=_ABORT_AREA_REQUIRED)
-
-        try:
-            area_name = _resolve_area_id_to_name(self.hass, area_id)
-        except ValueError:
-            return None, None, self.async_abort(reason=_ABORT_AREA_NOT_FOUND)
-
-        active_entry = self._get_active_entry()
-        if active_entry and find_area_subentry_id(active_entry, area_id) is not None:
-            return (
-                None,
-                None,
-                self.async_abort(reason=_ABORT_AREA_ALREADY_CONFIGURED),
-            )
-
-        return area_name, active_entry, None
-
-    @override
-    async def async_step_integration_discovery(
-        self, discovery_info: dict[str, Any]
-    ) -> ConfigFlowResult:
-        """Handle discovery of an eligible Home Assistant area."""
-        area_id = str(discovery_info.get(CONF_AREA_ID) or "")
-        area_name, active_entry, abort = self._resolve_discovered_area_context(area_id)
-        if abort is not None or area_name is None:
-            return abort or self.async_abort(reason=_ABORT_AREA_NOT_FOUND)
-
-        _ = await self.async_set_unique_id(area_discovery_unique_id(area_id))
-        self._abort_if_unique_id_configured()
-
-        discovered = discover_area_sensors(
-            self.hass,
-            area_id,
-            global_options=active_entry.options if active_entry else None,
-        )
-        if not discovered.get(CONF_MOTION_SENSORS):
-            return self.async_abort(reason=_ABORT_MOTION_REQUIRED)
-
-        self.context[_CONTEXT_TITLE_PLACEHOLDERS] = {_PLACEHOLDER_NAME: area_name}
-        self._discovered_area_id = area_id
-        return await self.async_step_discovery_confirm()
-
-    async def _persist_discovered_area(
-        self,
-        *,
-        active_entry: ConfigEntry | None,
-        candidate: dict[str, Any],
-        area_id: str,
-        area_name: str,
-    ) -> ConfigFlowResult:
-        """Create or update the integration entry for a confirmed discovered area."""
-        if active_entry is not None:
-            self._persist_area_subentry(active_entry, candidate, None)
-            async_trigger_area_discoveries(self.hass)
-            return self.async_abort(
-                reason=_ABORT_AREA_ADDED,
-                description_placeholders={_PLACEHOLDER_AREA_NAME: area_name},
-            )
-
-        _ = await self.async_set_unique_id(DOMAIN, raise_on_progress=False)
-        self._abort_if_unique_id_configured()
-        return self.async_create_entry(
-            title=INTEGRATION_TITLE,
-            data={},
-            subentries=[
-                ConfigSubentryData(
-                    data=candidate,
-                    subentry_type=SUBENTRY_TYPE_AREA,
-                    title=area_name,
-                    unique_id=str(area_id),
-                )
-            ],
-        )
-
-    async def async_step_discovery_confirm(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Confirm adding a discovered area to Area Occupancy Detection."""
-        area_id = self._discovered_area_id or ""
-        area_name, active_entry, abort = self._resolve_discovered_area_context(area_id)
-        if abort is not None or area_name is None:
-            return abort or self.async_abort(reason=_ABORT_AREA_NOT_FOUND)
-
-        global_options = dict(active_entry.options) if active_entry else {}
-        discovered = discover_area_sensors(
-            self.hass, area_id, global_options=global_options
-        )
-        suggested_config = build_suggested_area_config(self.hass, area_id, area_name)
-        adjacent_options = (
-            self._build_adjacent_area_options(
-                areas=[data for _, data in iter_area_subentries(active_entry)],
-                exclude_area_id=area_id,
-            )
-            if active_entry is not None
-            else []
-        )
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
-            flattened_input = _normalize_basics_submission(user_input)
-            candidate = {
-                **suggested_config,
-                **flattened_input,
-                CONF_AREA_ID: area_id,
-            }
-            apply_purpose_based_decay_default(
-                candidate,
-                candidate.get(CONF_PURPOSE),
-                parse_global_purpose_decay_half_lives(global_options),
-            )
-            errors.update(self._validate_config(candidate, self.hass, global_options))
-
-            if not errors:
-                return await self._persist_discovered_area(
-                    active_entry=active_entry,
-                    candidate=candidate,
-                    area_id=area_id,
-                    area_name=area_name,
-                )
-
-        base_schema = vol.Schema(
-            _create_basics_step_schema(
-                is_editing=True,
-                adjacent_options=adjacent_options,
-                current=suggested_config,
-                hass=self.hass,
-            )
-        )
-        data_schema = self._schema_with_input(base_schema, user_input)
-
-        return self.async_show_form(
-            step_id=STEP_DISCOVERY_CONFIRM,
-            data_schema=data_schema,
-            errors=errors,
-            description_placeholders={
-                _PLACEHOLDER_AREA_NAME: area_name,
-                _PLACEHOLDER_MOTION_COUNT: str(
-                    len(discovered.get(CONF_MOTION_SENSORS, []))
-                ),
-                _PLACEHOLDER_SENSOR_COUNT: str(
-                    sum(len(v) for v in discovered.values())
-                ),
-            },
-        )
 
     @staticmethod
     @callback

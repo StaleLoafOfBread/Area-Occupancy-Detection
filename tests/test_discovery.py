@@ -1,10 +1,9 @@
 """Automatic input selection preserves manual configuration and area boundaries."""
 
-import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -25,13 +24,9 @@ from custom_components.area_occupancy.const import (
     CONF_HUMIDITY_SENSORS,
     CONF_MOTION_SENSORS,
     CONF_POWER_SENSORS,
-    CONF_PURPOSE,
     CONF_TEMPERATURE_SENSORS,
-    DEFAULT_AREA_EXCLUSION_SETTING,
     DEFAULT_PURPOSE,
-    DISCOVERY_EXCLUSION_RULES,
     SENSOR_KEY_TO_TYPE_SLUG,
-    SUBENTRY_TYPE_AREA,
     ExclusionMode,
     GroupExpansionMode,
 )
@@ -41,16 +36,9 @@ from custom_components.area_occupancy.data.purpose import (
 )
 from custom_components.area_occupancy.discovery import (
     DISCOVERABLE_SENSOR_KEYS,
-    AreaDiscoveryOptions,
     _map_sensor_key,
     _merge_discovered_additions,
-    area_discovery_unique_id,
-    async_track_discovery,
-    async_trigger_area_discoveries,
     build_area_discovery_options,
-    build_suggested_area_config,
-    discover_area_sensors,
-    discover_eligible_areas,
     parse_tracked_auto_sensors,
     resolve_area_sensors,
     resolve_excluded_device_entity_ids,
@@ -68,18 +56,9 @@ from custom_components.area_occupancy.discovery_groups import (
     group_contains_own_entity,
     is_own_entity,
 )
-from homeassistant.config_entries import SOURCE_IGNORE, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import (
     ATTR_ENTITY_ID,
-    ATTR_MANUFACTURER,
-    ATTR_MODEL,
-    EVENT_HOMEASSISTANT_STARTED,
     EntityCategory,
-)
-from homeassistant.helpers import (
-    area_registry as ar,
-    device_registry as dr,
-    entity_registry as er,
 )
 
 
@@ -1048,118 +1027,6 @@ def test_live_device_class_fallback() -> None:
     assert result["motion_sensors"] == ["binary_sensor.live"]
 
 
-def test_registry_changes_refresh_and_cleanup() -> None:
-    hass, entry = Mock(), Mock()
-    refresh = AsyncMock()
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.iter_area_subentries",
-            return_value=[("id", {})],
-        ),
-        patch("custom_components.area_occupancy.discovery.async_call_later") as later,
-        patch(
-            "custom_components.area_occupancy.discovery.async_trigger_area_discoveries"
-        ) as mock_trigger,
-    ):
-        async_track_discovery(hass, entry, refresh)
-        listeners = {
-            call.args[0]: call.args[1] for call in hass.bus.async_listen.call_args_list
-        }
-        entity_listener = listeners[er.EVENT_ENTITY_REGISTRY_UPDATED]
-        started_listener = listeners[EVENT_HOMEASSISTANT_STARTED]
-        area_listener = listeners[ar.EVENT_AREA_REGISTRY_UPDATED]
-
-        entity_listener(
-            SimpleNamespace(data={"action": "update", "changes": {"name": "old"}})
-        )
-        later.assert_not_called()
-
-        entity_listener(SimpleNamespace(data={"action": "create"}))
-        entity_listener(
-            SimpleNamespace(data={"action": "update", "changes": {"area_id": "old"}})
-        )
-        assert later.call_count == 2
-        later.return_value.assert_called_once()
-        asyncio.run(later.call_args.args[2](None))
-        refresh.assert_awaited_once()
-        mock_trigger.assert_called_once_with(hass)
-
-        started_listener(SimpleNamespace(data={}))
-        assert later.call_count == 3
-        asyncio.run(later.call_args.args[2](None))
-        assert refresh.await_count == 2
-        assert mock_trigger.call_count == 2
-
-        area_listener(SimpleNamespace(data={}))
-        assert later.call_count == 4
-        asyncio.run(later.call_args.args[2](None))
-        assert refresh.await_count == 2
-        assert mock_trigger.call_count == 3
-
-        entity_listener(SimpleNamespace(data={"action": "remove"}))
-        assert later.call_count == 5
-        for call in entry.async_on_unload.call_args_list:
-            call.args[0]()
-        assert later.return_value.call_count == 2
-
-
-def test_debouncer_preserves_input_refresh_across_mixed_events() -> None:
-    """Coalescing entity/device updates with area registry updates keeps input refresh."""
-    hass, entry = Mock(), Mock()
-    refresh = AsyncMock()
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.iter_area_subentries",
-            return_value=[("id", {})],
-        ),
-        patch("custom_components.area_occupancy.discovery.async_call_later") as later,
-        patch(
-            "custom_components.area_occupancy.discovery.async_trigger_area_discoveries"
-        ) as mock_trigger,
-    ):
-        async_track_discovery(hass, entry, refresh)
-        listeners = {
-            call.args[0]: call.args[1] for call in hass.bus.async_listen.call_args_list
-        }
-        listeners[er.EVENT_ENTITY_REGISTRY_UPDATED](
-            SimpleNamespace(data={"action": "create"})
-        )
-        listeners[ar.EVENT_AREA_REGISTRY_UPDATED](SimpleNamespace(data={}))
-        asyncio.run(later.call_args.args[2](None))
-
-    refresh.assert_awaited_once()
-    mock_trigger.assert_called_once_with(hass)
-
-
-def test_registry_changes_still_trigger_area_discoveries_when_input_discovery_disabled() -> (
-    None
-):
-    hass, entry = Mock(), Mock()
-    refresh = AsyncMock()
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.iter_area_subentries",
-            return_value=[("id", {"auto_discover_sensors": False})],
-        ),
-        patch("custom_components.area_occupancy.discovery.async_call_later") as later,
-        patch(
-            "custom_components.area_occupancy.discovery.async_trigger_area_discoveries"
-        ) as mock_trigger,
-    ):
-        async_track_discovery(hass, entry, refresh)
-        listeners = {
-            call.args[0]: call.args[1] for call in hass.bus.async_listen.call_args_list
-        }
-        listeners[er.EVENT_ENTITY_REGISTRY_UPDATED](
-            SimpleNamespace(data={"action": "create"})
-        )
-        listeners[EVENT_HOMEASSISTANT_STARTED](SimpleNamespace(data={}))
-        assert later.call_count == 2
-        asyncio.run(later.call_args.args[2](None))
-        refresh.assert_not_awaited()
-        mock_trigger.assert_called_once_with(hass)
-
-
 def test_infer_purpose_from_name() -> None:
     """Room names infer matching valid purposes and fall back to default."""
     assert infer_purpose_from_name(None) == DEFAULT_PURPOSE
@@ -1180,180 +1047,6 @@ def test_infer_purpose_from_name() -> None:
     assert infer_purpose_from_name("KITCHEN") == kitchen
     assert infer_purpose_from_name("master bedroom") == bedroom
     assert len({kitchen, bedroom, bathroom, office, hallway}) >= 4
-
-
-def test_build_suggested_area_config() -> None:
-    """Suggested area configuration populates area ID, discovery flag, and purpose."""
-    hass = Mock()
-    hass.config = SimpleNamespace(language="de")
-    area_reg = Mock()
-    area_reg.async_get_area.return_value = SimpleNamespace(
-        id="bedroom",
-        name="Schlafzimmer",
-        icon="mdi:bed",
-        aliases={"Sleeping Room"},
-    )
-    with patch(
-        "custom_components.area_occupancy.discovery.ar.async_get",
-        return_value=area_reg,
-    ):
-        suggested = build_suggested_area_config(hass, "bedroom")
-
-    assert suggested[CONF_AREA_ID] == "bedroom"
-    assert suggested[CONF_AUTO_DISCOVER_SENSORS] is True
-    assert suggested[CONF_AUTO_DISCOVER_DOMAINS] == list(DISCOVERABLE_SENSOR_KEYS)
-    for rule in DISCOVERY_EXCLUSION_RULES:
-        assert suggested[rule.config_key] == DEFAULT_AREA_EXCLUSION_SETTING
-    assert suggested[CONF_PURPOSE] == infer_purpose_from_name(
-        "Schlafzimmer", language="de", icon="mdi:bed", aliases={"Sleeping Room"}
-    )
-
-
-def test_discover_eligible_areas_filters_and_sorts() -> None:
-    """Only unexcluded areas with discoverable motion sensors are returned."""
-    hass = Mock()
-    areas = [
-        SimpleNamespace(id="kitchen", name="Kitchen"),
-        SimpleNamespace(id="attic", name="Attic"),
-        SimpleNamespace(id="bedroom", name="Bedroom"),
-        SimpleNamespace(id="dining", name="Dining Room"),
-    ]
-    area_reg = Mock()
-    area_reg.async_list_areas.return_value = areas
-    area_reg.async_get_area.side_effect = lambda area_id: next(
-        (a for a in areas if a.id == area_id), None
-    )
-
-    def _discover_sensors(
-        _hass: Any,
-        area_id: str,
-        *,
-        options: AreaDiscoveryOptions | None = None,
-        global_options: Any = None,
-    ) -> dict[str, list[str]]:
-        assert options is not None
-        assert options.enabled_domains == (CONF_MOTION_SENSORS,)
-        if area_id == "attic":
-            return {}
-        return {CONF_MOTION_SENSORS: [f"binary_sensor.{area_id}_motion"]}
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.ar.async_get",
-            return_value=area_reg,
-        ),
-        patch(
-            "custom_components.area_occupancy.discovery.discover_area_sensors",
-            side_effect=_discover_sensors,
-        ),
-    ):
-        eligible = discover_eligible_areas(hass, excluded_area_ids={"dining"})
-
-    assert [item[CONF_AREA_ID] for item in eligible] == ["bedroom", "kitchen"]
-
-
-def test_async_trigger_area_discoveries_creates_and_aborts() -> None:
-    """Discovery trigger creates flows for new eligible areas and aborts stale ones."""
-    hass = Mock()
-    hass.data = {}
-    active_entry = SimpleNamespace(
-        source="user",
-        data={},
-        options={CONF_EXCLUDED_INTEGRATIONS: ["zha"]},
-        subentries={
-            "sub_living": SimpleNamespace(
-                subentry_type=SUBENTRY_TYPE_AREA,
-                data={CONF_AREA_ID: "living_room"},
-            )
-        },
-    )
-    ignored_area_entry = SimpleNamespace(
-        source=SOURCE_IGNORE,
-        unique_id=area_discovery_unique_id("garage"),
-        data={},
-        options={},
-        subentries={},
-    )
-    ignored_other_entry = SimpleNamespace(
-        source=SOURCE_IGNORE,
-        unique_id="unrelated_ignored_entry",
-        data={},
-        options={},
-        subentries={},
-    )
-    hass.config_entries.async_entries.return_value = [
-        active_entry,
-        ignored_area_entry,
-        ignored_other_entry,
-    ]
-    hass.config_entries.flow.async_progress_by_handler.return_value = [
-        {
-            "flow_id": "flow_kitchen",
-            "context": {
-                "source": SOURCE_INTEGRATION_DISCOVERY,
-                "unique_id": area_discovery_unique_id("kitchen"),
-            },
-        },
-        {
-            "flow_id": "flow_stale",
-            "context": {
-                "source": SOURCE_INTEGRATION_DISCOVERY,
-                "unique_id": area_discovery_unique_id("attic"),
-            },
-        },
-        {
-            "flow_id": "flow_reauth",
-            "context": {
-                "source": "reauth",
-                "unique_id": area_discovery_unique_id("attic"),
-            },
-        },
-        {
-            "flow_id": "flow_non_area",
-            "context": {
-                "source": SOURCE_INTEGRATION_DISCOVERY,
-                "unique_id": "custom_non_area_flow",
-            },
-        },
-    ]
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.discover_eligible_areas",
-            return_value=[
-                {
-                    CONF_AREA_ID: "bedroom",
-                    CONF_PURPOSE: infer_purpose_from_name("Bedroom"),
-                },
-                {
-                    CONF_AREA_ID: "garage",
-                    CONF_PURPOSE: infer_purpose_from_name("Garage"),
-                },
-                {
-                    CONF_AREA_ID: "kitchen",
-                    CONF_PURPOSE: infer_purpose_from_name("Kitchen"),
-                },
-            ],
-        ) as mock_discover,
-        patch(
-            "custom_components.area_occupancy.discovery.discovery_flow.async_create_flow"
-        ) as mock_create_flow,
-    ):
-        async_trigger_area_discoveries(hass)
-
-    assert mock_discover.call_args.kwargs["excluded_area_ids"] == {
-        "living_room",
-        "garage",
-    }
-    assert mock_discover.call_args.kwargs["global_options"] == active_entry.options
-    assert [
-        call.kwargs["data"][CONF_AREA_ID] for call in mock_create_flow.call_args_list
-    ] == ["bedroom", "kitchen"]
-    assert all(
-        call.kwargs["context"] == {"source": SOURCE_INTEGRATION_DISCOVERY}
-        for call in mock_create_flow.call_args_list
-    )
-    hass.config_entries.flow.async_abort.assert_called_once_with("flow_stale")
 
 
 def _make_group_hass(
@@ -2605,38 +2298,6 @@ def test_expand_groups_manual_keeps_mismatched_group() -> None:
     ]
 
 
-def test_device_manufacturer_and_model_registry_updates_trigger_refresh() -> None:
-    """Device manufacturer/model changes schedule a debounced discovery refresh."""
-    hass, entry = Mock(), Mock()
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.iter_area_subentries",
-            return_value=[("id", {})],
-        ),
-        patch("custom_components.area_occupancy.discovery.async_call_later") as later,
-    ):
-        async_track_discovery(hass, entry, AsyncMock())
-        listeners = {
-            call.args[0]: call.args[1] for call in hass.bus.async_listen.call_args_list
-        }
-        device_listener = listeners[dr.EVENT_DEVICE_REGISTRY_UPDATED]
-
-        device_listener(
-            SimpleNamespace(data={"action": "update", "changes": {"name": "old"}})
-        )
-        later.assert_not_called()
-
-        device_listener(
-            SimpleNamespace(
-                data={"action": "update", "changes": {ATTR_MANUFACTURER: "old"}}
-            )
-        )
-        device_listener(
-            SimpleNamespace(data={"action": "update", "changes": {ATTR_MODEL: "old"}})
-        )
-        assert later.call_count == 2
-
-
 def test_excluded_sensor_types_strips_manual_blocks_auto_and_clears_provenance() -> (
     None
 ):
@@ -3435,23 +3096,6 @@ def test_diamond_group_through_intermediate_untyped_group_is_order_independent(
     assert manual_legacy[CONF_MOTION_SENSORS] == [outer_legacy.entity_id]
 
 
-def test_discovery_degrades_cleanly_when_registries_uninitialized() -> None:
-    """Discovery helpers return empty results instead of raising when registries are missing."""
-    bare_hass = Mock()
-    assert discover_area_sensors(bare_hass, "office") == {}
-    assert discover_eligible_areas(bare_hass) == []
-
-    resolved = resolve_area_sensors(
-        bare_hass,
-        {
-            CONF_AREA_ID: "office",
-            CONF_AUTO_DISCOVER_SENSORS: True,
-            CONF_MOTION_SENSORS: ["binary_sensor.manual_pir"],
-        },
-    )
-    assert resolved[CONF_MOTION_SENSORS] == ["binary_sensor.manual_pir"]
-
-
 def test_resolve_area_sensors_moves_auto_added_sensor_across_keys_on_reclassify() -> (
     None
 ):
@@ -3489,46 +3133,3 @@ def test_resolve_area_sensors_moves_auto_added_sensor_across_keys_on_reclassify(
     }
 
 
-def test_async_trigger_area_discoveries_initial_setup_and_ignored_flow_abort() -> None:
-    """Discovery trigger creates flows on initial setup and aborts newly ignored flows."""
-    hass = Mock()
-    hass.data = {}
-    ignored_entry = SimpleNamespace(
-        source=SOURCE_IGNORE,
-        unique_id=area_discovery_unique_id("garage"),
-        data={},
-        options={},
-        subentries={},
-    )
-    hass.config_entries.async_entries.return_value = [ignored_entry]
-    hass.config_entries.flow.async_progress_by_handler.return_value = [
-        {
-            "flow_id": "flow_ignored_garage",
-            "context": {
-                "source": SOURCE_INTEGRATION_DISCOVERY,
-                "unique_id": area_discovery_unique_id("garage"),
-            },
-        }
-    ]
-
-    with (
-        patch(
-            "custom_components.area_occupancy.discovery.discover_eligible_areas",
-            return_value=[
-                {
-                    CONF_AREA_ID: "office",
-                    CONF_PURPOSE: infer_purpose_from_name("Office"),
-                }
-            ],
-        ) as mock_discover,
-        patch(
-            "custom_components.area_occupancy.discovery.discovery_flow.async_create_flow"
-        ) as mock_create_flow,
-    ):
-        async_trigger_area_discoveries(hass)
-
-    assert mock_discover.call_args.kwargs["excluded_area_ids"] == {"garage"}
-    assert mock_discover.call_args.kwargs["global_options"] is None
-    mock_create_flow.assert_called_once()
-    assert mock_create_flow.call_args.kwargs["data"][CONF_AREA_ID] == "office"
-    hass.config_entries.flow.async_abort.assert_called_once_with("flow_ignored_garage")

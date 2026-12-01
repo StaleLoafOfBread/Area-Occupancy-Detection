@@ -539,58 +539,6 @@
                     "confirm_remove_area": "Yes, remove area",
                     "cancel_remove_area": "Cancel"
                 }
-            },
-            "discovery_confirm": {
-                "title": "Add discovered area: {area_name}",
-                "description": "Area Occupancy Detection found {motion_count} motion sensor(s) and {sensor_count} total compatible sensor(s) in **{area_name}**. Review the suggested purpose and automatic discovery settings below to add this area.",
-                "data": {
-                    "purpose": "Area Purpose",
-                    "auto_discover_sensors": "Automatically discover sensors",
-                    "expand_groups": "Group expansion",
-                    "adjacent_areas": "Adjacent Areas",
-                    "exclude_light_power": "Light-derived power sensor handling",
-                    "exclude_occupancy_subzones": "Multi-zone subzone handling",
-                    "exclude_remote_locks": "Remote lock handling",
-                    "exclude_vehicle_detected": "Vehicle detected handling"
-                },
-                "data_description": {
-                    "purpose": "The primary purpose of this area determines decay behavior. Different purposes have different half-life values that affect how quickly occupancy probability decreases over time.",
-                    "auto_discover_sensors": "Automatically include supported sensors assigned to this Home Assistant area in addition to manual selections.",
-                    "expand_groups": "Choose whether Home Assistant group entities are expanded into their domain-matching member entities. Follow Global uses the integration-wide setting; Expand and Keep override it. This applies to manually selected and automatically discovered groups.",
-                    "adjacent_areas": "Other configured areas that physically connect to this one (e.g. a hallway connected to a bedroom). Selections are mutual — adding an area here also adds this one to its neighbour list. The integration learns transition patterns between adjacent areas and uses them to boost a neighbour's probability and slow decay when its usual exits stay quiet.",
-                    "exclude_light_power": "Follow Global uses the integration-wide default. Exclude or Include overrides it for automatic discovery in this area.",
-                    "exclude_occupancy_subzones": "Follow Global uses the integration-wide default. Exclude or Include overrides it for automatic discovery in this area.",
-                    "exclude_remote_locks": "Follow Global uses the integration-wide default. Exclude or Include overrides it for automatic discovery in this area.",
-                    "exclude_vehicle_detected": "Follow Global uses the integration-wide default. Exclude or Include overrides it for automatic discovery in this area."
-                },
-                "sections": {
-                    "auto_discovery_types": {
-                        "name": "Sensor types to auto-discover",
-                        "description": "Choose which sensor types are automatically discovered for this area. All types are enabled by default.",
-                        "data": {
-                            "auto_discover_domains": "Enabled sensor types"
-                        },
-                        "data_description": {
-                            "auto_discover_domains": "Only checked sensor types are automatically included. Manually selected sensors are still allowed for unchecked types."
-                        }
-                    },
-                    "area_exclusions": {
-                        "name": "Exclusions for this area only",
-                        "description": "These rules affect this area. Global exclusions still apply everywhere and cannot be overridden here.",
-                        "data": {
-                            "excluded_manufacturers": "Manufacturers to exclude in this area",
-                            "excluded_models": "Models to exclude in this area",
-                            "excluded_sensors": "Entities to exclude in this area",
-                            "excluded_integrations": "Integrations to omit from discovery in this area"
-                        },
-                        "data_description": {
-                            "excluded_manufacturers": "Match device manufacturer text in this area. Global manufacturer exclusions also apply and cannot be overridden.",
-                            "excluded_models": "Match device model text in this area. Global model exclusions also apply and cannot be overridden.",
-                            "excluded_sensors": "Block these entities in this area. Global entity and sensor-type exclusions still apply here.",
-                            "excluded_integrations": "Omit these integrations from automatic discovery in this area. Global exclusions also apply; manually selected entities are allowed unless blocked by an entity or sensor-type exclusion."
-                        }
-                    }
-                }
             }
         },
         "error": {
