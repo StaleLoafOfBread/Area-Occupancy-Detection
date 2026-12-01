@@ -666,13 +666,6 @@ ATTR_PEOPLE_DETAILS: Final = "people"
 ATTR_PERSON_NAME: Final = "name"
 ATTR_PERSON_SLEEPING: Final = "sleeping"
 
-# Probability sensor diagnostic attributes
-ATTR_ACTIVE_ENTITIES: Final = "active_entities"
-ATTR_DECAYING_ENTITIES: Final = "decaying_entities"
-ATTR_DECAYING_EXPIRES_AT: Final = "decaying_expires_at"
-ATTR_DECAY_CLEAR_AT: Final = "decay_clear_at"
-ATTR_ADJACENT_AREAS: Final = "adjacent_areas"
-ATTR_ENVIRONMENTAL_ENTITIES: Final = "environmental_entities"
 ATTR_DECAY_FACTOR: Final = "decay_factor"
 
 
