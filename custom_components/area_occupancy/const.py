@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 import logging
 from typing import Any, Final, TypedDict
 
@@ -25,9 +26,11 @@ from homeassistant.const import (
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN: Final = "area_occupancy"
+INTEGRATION_TITLE: Final = "Area Occupancy Detection"
+DEFAULT_LANGUAGE: Final = "en"
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SENSOR]
 
-# Bundled Lovelace card, served by the integration itself (see async_setup).
+# Bundled Lovelace frontend assets, served by the integration itself (see async_setup).
 # The URL carries the integration version as a cache-busting query string, so
 # every release is a new cache key despite the long-lived cache headers.
 FRONTEND_DIR: Final = "frontend"
@@ -38,6 +41,7 @@ SIGNAL_LOADED: Final = f"{DOMAIN}_loaded"
 TIME_PRIORS_CARD_FILENAME: Final = "area-occupancy-time-priors-card.js"
 # Registers the `aod` icon set the sidebar entry uses (#860).
 ICONS_FILENAME: Final = "area-occupancy-icons.js"
+DASHBOARD_STRATEGY_FILENAME: Final = "area-occupancy-dashboard-strategy.js"
 FRONTEND_REGISTERED_KEY: Final = f"{DOMAIN}_frontend_registered"
 
 # Device information
@@ -79,6 +83,10 @@ HA_RECORDER_DAYS: Final = 10  # days
 # can read the old shape.
 SUBENTRY_TYPE_AREA: Final = "area"
 
+# Device metadata attributes (deprecated in homeassistant.const in HA 2026.12).
+ATTR_MANUFACTURER: Final = "manufacturer"
+ATTR_MODEL: Final = "model"
+
 CONF_AREAS: Final = "areas"  # Legacy (<= v18) key holding the list of areas
 ALL_AREAS_IDENTIFIER: Final = (
     "all_areas"  # Identifier for "All Areas" aggregation device
@@ -97,6 +105,37 @@ CONF_PURPOSE: Final = "purpose"
 CONF_ADJACENT_AREAS: Final = (
     "adjacent_areas"  # JSON list of adjacent area_ids; consumed by AreaRelationships
 )
+CONF_AUTO_DISCOVER_SENSORS: Final = "auto_discover_sensors"
+CONF_AUTO_DISCOVER_DOMAINS: Final = "auto_discover_domains"
+CONF_AUTO_ADDED_SENSORS: Final = "auto_added_sensors"
+CONF_EXCLUDED_INTEGRATIONS: Final = "excluded_integrations"
+CONF_EXCLUDED_MANUFACTURERS: Final = "excluded_manufacturers"
+CONF_EXCLUDED_MODELS: Final = "excluded_models"
+CONF_EXCLUDED_SENSORS: Final = "excluded_sensors"
+CONF_EXCLUDED_SENSOR_TYPES: Final = "excluded_sensor_types"
+
+
+class ExclusionMode(StrEnum):
+    """Tri-state area override for discovery exclusion rules."""
+
+    FOLLOW_GLOBAL = "follow_global"
+    EXCLUDE = "exclude"
+    INCLUDE = "include"
+
+
+class GroupExpansionMode(StrEnum):
+    """Tri-state area override for Home Assistant group expansion."""
+
+    FOLLOW_GLOBAL = "follow_global"
+    EXPAND = "expand"
+    KEEP = "keep"
+
+
+CONF_EXCLUDE_LIGHT_POWER: Final = "exclude_light_power"
+CONF_EXCLUDE_OCCUPANCY_SUBZONES: Final = "exclude_occupancy_subzones"
+CONF_EXCLUDE_REMOTE_LOCKS: Final = "exclude_remote_locks"
+CONF_EXCLUDE_VEHICLE_DETECTED: Final = "exclude_vehicle_detected"
+CONF_EXPAND_GROUPS: Final = "expand_groups"
 CONF_MOTION_SENSORS: Final = "motion_sensors"
 # Motion sensors whose coverage the room tracker should take as given,
 # overriding what it learns (#767): partial covers a bed, a chair or a desk
@@ -143,6 +182,8 @@ CONF_CUSTOM_NUMERIC_ACTIVE_MAX: Final = "custom_numeric_active_max"
 CONF_THRESHOLD: Final = "threshold"
 CONF_DECAY_ENABLED: Final = "decay_enabled"
 CONF_DECAY_HALF_LIFE: Final = "decay_half_life"
+CONF_SLEEP_DECAY_HALF_LIFE: Final = "sleep_decay_half_life"
+CONF_PURPOSE_DECAY_HALF_LIVES: Final = "purpose_decay_half_lives"
 CONF_MEDIA_ACTIVE_STATES: Final = "media_active_states"
 CONF_MOTION_TIMEOUT: Final = "motion_timeout"
 CONF_MIN_PRIOR_OVERRIDE: Final = "min_prior_override"
@@ -183,10 +224,57 @@ CONF_WEIGHT_CUSTOM_BINARY: Final = "weight_custom_binary"
 CONF_WEIGHT_CUSTOM_NUMERIC: Final = "weight_custom_numeric"
 
 # Default values
+DEFAULT_AUTO_DISCOVER_SENSORS: Final[bool] = True
+DEFAULT_AREA_EXCLUSION_SETTING: Final = ExclusionMode.FOLLOW_GLOBAL
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveryExclusionRule:
+    """Authoritative definition of a tri-state discovery exclusion rule."""
+
+    config_key: str
+    global_default: bool
+    translation_key: str
+    setting_label: str
+
+
+DISCOVERY_EXCLUSION_RULES: Final[tuple[DiscoveryExclusionRule, ...]] = (
+    DiscoveryExclusionRule(
+        config_key=CONF_EXCLUDE_LIGHT_POWER,
+        global_default=True,
+        translation_key="light_power_exclusion",
+        setting_label="light-power exclusion",
+    ),
+    DiscoveryExclusionRule(
+        config_key=CONF_EXCLUDE_OCCUPANCY_SUBZONES,
+        global_default=True,
+        translation_key="occupancy_subzone_exclusion",
+        setting_label="occupancy-subzone exclusion",
+    ),
+    DiscoveryExclusionRule(
+        config_key=CONF_EXCLUDE_REMOTE_LOCKS,
+        global_default=True,
+        translation_key="remote_lock_exclusion",
+        setting_label="remote-lock exclusion",
+    ),
+    DiscoveryExclusionRule(
+        config_key=CONF_EXCLUDE_VEHICLE_DETECTED,
+        global_default=True,
+        translation_key="vehicle_detected_exclusion",
+        setting_label="vehicle-detected exclusion",
+    ),
+)
+DEFAULT_EXCLUDED_MANUFACTURERS: Final[tuple[str, ...]] = ()
+DEFAULT_EXCLUDED_MODELS: Final[tuple[str, ...]] = ()
+DEFAULT_GLOBAL_EXPAND_GROUPS: Final[bool] = True
+DEFAULT_AREA_EXPAND_GROUPS: Final[GroupExpansionMode] = GroupExpansionMode.FOLLOW_GLOBAL
+# Persisted ConfigEntry.unique_id prefix for discovered areas; keep independent of UI menu prefixes.
+DISCOVERY_UNIQUE_ID_PREFIX: Final[str] = "area_"
 DEFAULT_THRESHOLD: Final = 50.0
 DEFAULT_PURPOSE: Final = "social"  # Default area purpose
 DEFAULT_DECAY_ENABLED: Final = True
 DEFAULT_DECAY_HALF_LIFE: Final = 0  # 0 means "use purpose value"
+DEFAULT_SLEEP_DECAY_HALF_LIFE: Final = 0  # 0 means "use global default"
 DEFAULT_DOOR_ACTIVE_STATE: Final = STATE_OPEN
 DEFAULT_LOCK_ACTIVE_STATE: Final = LockState.UNLOCKED
 DEFAULT_WINDOW_ACTIVE_STATE: Final = STATE_OPEN
@@ -662,6 +750,15 @@ ATTR_PEOPLE_DETAILS: Final = "people"
 ATTR_PERSON_NAME: Final = "name"
 ATTR_PERSON_SLEEPING: Final = "sleeping"
 
+# Probability sensor diagnostic attributes
+ATTR_ACTIVE_ENTITIES: Final = "active_entities"
+ATTR_DECAYING_ENTITIES: Final = "decaying_entities"
+ATTR_DECAYING_EXPIRES_AT: Final = "decaying_expires_at"
+ATTR_DECAY_CLEAR_AT: Final = "decay_clear_at"
+ATTR_ADJACENT_AREAS: Final = "adjacent_areas"
+ATTR_ENVIRONMENTAL_ENTITIES: Final = "environmental_entities"
+ATTR_DECAY_FACTOR: Final = "decay_factor"
+
 
 # ────────────────────────────────────── State Mapping ───────────────────────────
 
@@ -809,6 +906,37 @@ def get_default_state(platform_type: str) -> str:
     return states["default"]
 
 
+# Authoritative area sensor config key -> InputType slug mapping, plus reverse map.
+SENSOR_KEY_TO_TYPE_SLUG: Final[dict[str, str]] = {
+    CONF_MOTION_SENSORS: "motion",
+    CONF_DOOR_SENSORS: "door",
+    CONF_WINDOW_SENSORS: "window",
+    CONF_LOCK_SENSORS: "lock",
+    CONF_COVER_SENSORS: "cover",
+    CONF_MEDIA_DEVICES: "media",
+    CONF_APPLIANCES: "appliance",
+    CONF_BUTTON_SENSORS: "button",
+    CONF_POWER_SENSORS: "power",
+    CONF_WIFI_CLIENTS_SENSORS: "wifi_clients",
+    CONF_CUSTOM_BINARY_SENSORS: "custom_binary",
+    CONF_CUSTOM_NUMERIC_SENSORS: "custom_numeric",
+    CONF_TEMPERATURE_SENSORS: "temperature",
+    CONF_HUMIDITY_SENSORS: "humidity",
+    CONF_ILLUMINANCE_SENSORS: "illuminance",
+    CONF_CO2_SENSORS: "co2",
+    CONF_CO_SENSORS: "co",
+    CONF_SOUND_PRESSURE_SENSORS: "sound_pressure",
+    CONF_PRESSURE_SENSORS: "pressure",
+    CONF_AIR_QUALITY_SENSORS: "air_quality",
+    CONF_VOC_SENSORS: "voc",
+    CONF_PM25_SENSORS: "pm25",
+    CONF_PM10_SENSORS: "pm10",
+}
+TYPE_SLUG_TO_SENSOR_KEY: Final[dict[str, str]] = {
+    slug: key for key, slug in SENSOR_KEY_TO_TYPE_SLUG.items()
+}
+ALL_AREA_SENSOR_KEYS: Final[tuple[str, ...]] = tuple(SENSOR_KEY_TO_TYPE_SLUG)
+
 # Sensor type string -> InputType mapping (alphabetized).
 # Lazy-loaded to avoid circular imports with data.entity_type.
 _sensor_type_mapping: dict[str, Any] | None = None
@@ -820,39 +948,37 @@ def get_sensor_type_mapping() -> dict[str, Any]:
     if _sensor_type_mapping is None:
         from .data.entity_type import InputType  # noqa: PLC0415
 
-        _sensor_type_mapping = {
-            "air_quality": InputType.AIR_QUALITY,
-            "appliance": InputType.APPLIANCE,
-            "button": InputType.BUTTON,
-            "co": InputType.CO,
-            "co2": InputType.CO2,
-            "cover": InputType.COVER,
-            "custom_binary": InputType.CUSTOM_BINARY,
-            "custom_numeric": InputType.CUSTOM_NUMERIC,
-            "door": InputType.DOOR,
-            "humidity": InputType.HUMIDITY,
-            "illuminance": InputType.ILLUMINANCE,
-            "lock": InputType.LOCK,
-            "media": InputType.MEDIA,
-            "motion": InputType.MOTION,
-            "pm10": InputType.PM10,
-            "pm25": InputType.PM25,
-            "power": InputType.POWER,
-            "pressure": InputType.PRESSURE,
-            "sleep": InputType.SLEEP,
-            "sound_pressure": InputType.SOUND_PRESSURE,
-            "temperature": InputType.TEMPERATURE,
-            "voc": InputType.VOC,
-            "wifi_clients": InputType.WIFI_CLIENTS,
-            "window": InputType.WINDOW,
-        }
+        slugs = sorted((*TYPE_SLUG_TO_SENSOR_KEY, InputType.SLEEP.value))
+        _sensor_type_mapping = {slug: InputType(slug) for slug in slugs}
     return _sensor_type_mapping
 
 
 # Fields that use DurationSelector and need conversion.
 DURATION_FIELDS: Final[set[str]] = {
     CONF_DECAY_HALF_LIFE,
+    CONF_SLEEP_DECAY_HALF_LIFE,
     CONF_MOTION_TIMEOUT,
     CONF_WASP_MAX_DURATION,
     CONF_BUTTON_PULSE_DURATION,
 }
+
+# Outdoor weather integrations and entity_id keywords excluded from indoor sensor discovery.
+WEATHER_PLATFORMS: Final[frozenset[str]] = frozenset(
+    {
+        "weather",
+        "met",
+        "openweathermap",
+        "accuweather",
+        "weatherflow",
+        "pirateweather",
+        "darksky",
+        "buienradar",
+        "bom",
+        "weatherkit",
+        "metoffice",
+        "nws",
+        "dwd",  # Deutscher Wetterdienst (German Weather Service) - official integration
+        "dwd_weather",  # DWD Weather by FL550 - HACS custom integration
+    }
+)
+WEATHER_KEYWORDS: Final[tuple[str, ...]] = ("weather", "forecast")

@@ -122,6 +122,7 @@ nav:
       - Services: features/services.md
       - Sharing Your Data: features/sharing-data.md
       - Time Priors Card: features/time-priors-card.md
+      - Dashboard: features/dashboard.md
   - Technical:
       - Deep Dive: technical/deep-dive.md
       - Analysis Chain: technical/analysis-chain.md

@@ -557,6 +557,51 @@ class TestDecayHalfLife:
             current_time, sleep_start, sleep_end, custom_half_life, custom_half_life
         )
 
+    def test_sleeping_uses_purpose_default_flag_respects_global_and_explicit_overrides(
+        self,
+    ) -> None:
+        """Global sleeping defaults keep switching while explicit overrides do not."""
+        # Global purpose-default override (3600s) still switches to awake_half_life.
+        global_default_decay = Decay(
+            half_life=3600.0,
+            purpose=AreaPurpose.SLEEPING.value,
+            sleep_override_provider=lambda: False,
+            uses_purpose_default=True,
+        )
+        assert global_default_decay.half_life == self.RELAXING_HALF_LIFE
+
+        global_asleep_decay = Decay(
+            half_life=3600.0,
+            purpose=AreaPurpose.SLEEPING.value,
+            sleep_override_provider=lambda: True,
+            uses_purpose_default=True,
+        )
+        assert global_asleep_decay.half_life == 3600.0
+
+        # Clock-window switching also still applies when uses_purpose_default=True.
+        clock_decay = Decay(
+            half_life=3600.0,
+            purpose=AreaPurpose.SLEEPING.value,
+            sleep_start="23:00:00",
+            sleep_end="07:00:00",
+            uses_purpose_default=True,
+        )
+        daytime = self.create_time_datetime("12:00:00").replace(tzinfo=dt_util.UTC)
+        with (
+            patch("homeassistant.util.dt.utcnow", return_value=daytime),
+            patch("homeassistant.util.dt.as_local", return_value=daytime),
+        ):
+            assert clock_decay.half_life == self.RELAXING_HALF_LIFE
+
+        # Explicit per-area override matching the built-in 1800s disables switching.
+        explicit_decay = Decay(
+            half_life=self.SLEEPING_HALF_LIFE,
+            purpose=AreaPurpose.SLEEPING.value,
+            sleep_override_provider=lambda: False,
+            uses_purpose_default=False,
+        )
+        assert explicit_decay.half_life == self.SLEEPING_HALF_LIFE
+
     def test_sleeping_error_handling_invalid_format(self) -> None:
         """Test SLEEPING purpose with invalid sleep time format falls back to base_half_life."""
         decay = Decay(
@@ -961,3 +1006,42 @@ class TestDecayAcrossSleepEdges:
             new.is_decaying = old.is_decaying
             new.carry_half_life_from(old)
             assert new.decay_factor == pytest.approx(before, rel=0.01)
+
+
+class TestDecayProjection:
+    """Tests for Decay.decay_factor_at() and Decay.expires_at()."""
+
+    def test_decay_factor_at_projects_without_mutating(self) -> None:
+        """decay_factor_at evaluates at arbitrary timestamps including future delay."""
+        start = datetime(2026, 1, 1, 12, 5, 0, tzinfo=dt_util.UTC)
+        decay = Decay(half_life=90.0, is_decaying=True, decay_start=start)
+
+        # Before decay_start (during PIR decay_delay): stays 1.0
+        assert decay.decay_factor_at(start - timedelta(seconds=60)) == 1.0
+        # Exactly one half-life after decay_start: 0.5
+        assert decay.decay_factor_at(start + timedelta(seconds=90)) == pytest.approx(
+            0.5
+        )
+        # Past practical 5% floor (> 4.3219 half-lives): snaps to 0.0
+        assert decay.decay_factor_at(start + timedelta(seconds=400)) == 0.0
+        assert decay.is_decaying is True
+
+    def test_decay_factor_at_inactive_and_invalid_half_life(self) -> None:
+        """Inactive decay stays 1.0; invalid half_life returns 0.0 cleanly."""
+        start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_util.UTC)
+        inactive = Decay(half_life=90.0, is_decaying=False, decay_start=start)
+        assert inactive.decay_factor_at(start + timedelta(seconds=1000)) == 1.0
+        assert inactive.expires_at() is None
+
+        invalid = Decay(half_life=0.0, is_decaying=True, decay_start=start)
+        assert invalid.decay_factor_at(start + timedelta(seconds=1)) == 0.0
+        assert invalid.expires_at() == start
+
+    def test_expires_at_matches_practical_cutoff(self) -> None:
+        """Just before expires_at factor is >= 0.05; just after it is 0.0."""
+        start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_util.UTC)
+        decay = Decay(half_life=90.0, is_decaying=True, decay_start=start)
+        expiry = decay.expires_at()
+        assert expiry is not None
+        assert decay.decay_factor_at(expiry - timedelta(seconds=0.1)) >= 0.05
+        assert decay.decay_factor_at(expiry + timedelta(seconds=0.1)) == 0.0

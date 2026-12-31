@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timedelta
 import logging
+import math
+from typing import Final
 
 from homeassistant.util import dt as dt_util
 
@@ -12,6 +14,11 @@ from ..time_utils import to_local, to_utc
 from .purpose import Purpose
 
 _LOGGER = logging.getLogger(__name__)
+
+# Practical decay cutoff: factors below this snap to 0.0 so decay finishes cleanly.
+DECAY_PRACTICAL_FLOOR: Final[float] = 0.05
+# Half-lives until 0.5 ** n drops to DECAY_PRACTICAL_FLOOR (~4.3219 half-lives).
+_DECAY_EXPIRY_HALF_LIVES: Final[float] = math.log2(1.0 / DECAY_PRACTICAL_FLOOR)
 
 
 class Decay:
@@ -26,6 +33,7 @@ class Decay:
         sleep_start: str | None = None,
         sleep_end: str | None = None,
         sleep_override_provider: Callable[[], bool | None] | None = None,
+        uses_purpose_default: bool | None = None,
     ) -> None:
         """Initialize the decay model.
 
@@ -46,6 +54,9 @@ class Decay:
                 constructed. A non-None result takes priority over the
                 sleep_start/sleep_end clock window; None falls back to the
                 clock window.
+            uses_purpose_default: Optional explicit flag indicating whether
+                ``half_life`` came from the area's purpose default rather than
+                a per-area override.
         """
         # Ensure decay_start is timezone-aware
         if decay_start is not None:
@@ -54,6 +65,7 @@ class Decay:
             self.decay_start = dt_util.utcnow()
 
         self._base_half_life = half_life
+        self._uses_purpose_default = uses_purpose_default
         self.is_decaying = is_decaying
         self._purpose = Purpose(purpose) if purpose is not None else None
         self.sleep_start = sleep_start
@@ -189,7 +201,12 @@ class Decay:
         # A user-configured half-life overrides the sleep/awake switching:
         # the awake_half_life alternative only applies when the half-life
         # is the purpose's own default (#481).
-        if self._base_half_life != self._purpose.half_life:
+        is_purpose_default = (
+            self._uses_purpose_default
+            if self._uses_purpose_default is not None
+            else self._base_half_life == self._purpose.half_life
+        )
+        if not is_purpose_default:
             return self._base_half_life
 
         # The area's own Sleep Presence sensor, when it reports a definite
@@ -235,6 +252,44 @@ class Decay:
         # Outside sleep window, use the purpose's awake half-life
         return self._purpose.awake_half_life
 
+    def decay_factor_at(self, at: datetime, *, warn_invalid: bool = False) -> float:
+        """Return the decay factor at ``at`` without mutating state.
+
+        Returns:
+            1.0 if not decaying or ``at`` is before ``decay_start``
+            0.0 if half_life is invalid (zero or negative) or factor drops
+                below ``DECAY_PRACTICAL_FLOOR``
+            Calculated factor otherwise (``DECAY_PRACTICAL_FLOOR`` to 1.0)
+        """
+        if not self.is_decaying:
+            return 1.0
+
+        # Handle zero or negative half_life - prevent division by zero
+        half_life = self.half_life
+        # Across a sleep-window edge or a sleep sensor change, keep the decay
+        # made so far rather than re-scale it all (#889). Read-only: ``tick``
+        # makes it stick.
+        start = self._start_for(half_life, self._last_half_life)
+        age = (to_utc(at) - start).total_seconds()
+
+        # Handle negative age (decay_start in future) - no decay has occurred yet
+        if age < 0:
+            return 1.0
+
+        if half_life <= 0:
+            if warn_invalid:
+                _LOGGER.warning(
+                    "Invalid half_life value %s detected, treating as immediate decay",
+                    half_life,
+                )
+            return 0.0
+
+        factor = float(0.5 ** (age / half_life))
+        # Return 0.0 when factor drops below practical threshold
+        if factor < DECAY_PRACTICAL_FLOOR:
+            return 0.0
+        return factor
+
     @property
     def decay_factor(self) -> float:
         """Freshness of last motion edge ∈[0,1].
@@ -248,32 +303,17 @@ class Decay:
             0.0 if half_life is invalid (zero or negative)
             Calculated factor otherwise (0.0 to 1.0)
         """
+        return self.decay_factor_at(dt_util.utcnow(), warn_invalid=True)
+
+    def expires_at(self) -> datetime | None:
+        """Return the UTC timestamp when this decay reaches 0.0, or None if inactive."""
         if not self.is_decaying:
-            return 1.0
-
-        # Across a sleep-window edge or a sleep sensor change, keep the decay
-        # made so far rather than re-scale it all (#889). Read-only: ``tick``
-        # makes it stick.
-        start = self._start_for(self.half_life, self._last_half_life)
-        age = (dt_util.utcnow() - start).total_seconds()
-
-        # Handle negative age (decay_start in future) - no decay has occurred yet
-        if age < 0:
-            return 1.0
-
-        # Handle zero or negative half_life - prevent division by zero
-        if self.half_life <= 0:
-            _LOGGER.warning(
-                "Invalid half_life value %s detected, treating as immediate decay",
-                self.half_life,
-            )
-            return 0.0
-
-        factor = float(0.5 ** (age / self.half_life))
-        # Return 0.0 when factor drops below practical threshold
-        if factor < 0.05:
-            return 0.0
-        return factor
+            return None
+        half_life = self.half_life
+        start = self._start_for(half_life, self._last_half_life)
+        if half_life <= 0:
+            return start
+        return start + timedelta(seconds=half_life * _DECAY_EXPIRY_HALF_LIVES)
 
     def tick(self) -> float:
         """Update decay state and return current decay factor.

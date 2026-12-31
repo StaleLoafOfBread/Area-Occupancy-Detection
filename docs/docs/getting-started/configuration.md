@@ -22,6 +22,20 @@ Area configuration uses a multi-step wizard that walks you through setup one sec
 
 Select the Home Assistant area and its primary [Purpose](../features/purpose.md). The purpose sets a sensible default for the [decay](../features/decay.md) half-life used when probability decreases.
 
+**Automatically discover sensors** is enabled by default for new areas. It adds supported sensors using their Home Assistant device class and area assignment. An entity's area takes precedence over its device's area. Discovery refreshes at startup, when configuration is saved, and after entity or device registry changes.
+
+Existing areas keep their saved manual selections and gain automatic discovery unless you disable it in **Area Basics**. Turning discovery off removes automatic additions without changing your saved manual selections or learned history.
+
+Use **Entities to exclude in this area** to leave specific entities out of discovery and saved selections. **Manufacturers to exclude in this area** and **Models to exclude in this area** let you exclude matching devices from this area (including entities already selected manually). Manual selections can supplement discovery, including devices assigned to another area.
+
+For exclusions that should apply everywhere, open **Configure → Global Settings**. Global entity exclusions remove those entities from occupancy detection in every area; global **Devices excluded by manufacturer** and **Devices excluded by model** do the same for every entity on a matching device. Global integration exclusions apply to automatic discovery in every area, but do not prevent manual selection.
+
+Automatic discovery also includes four built-in sensor noise rules that can each be toggled globally or overridden per area (**Follow Global**, **Exclude**, or **Include**): light-derived power sensors (on by default), occupancy subzones on multi-zone presence devices (on by default), remote locks (on by default), and vehicle-detected sensors (on by default). These exclusions filter automatic discovery without removing manually selected sensors.
+
+Group expansion has its own global default in **Configure → Global Settings**. New areas follow that setting by default. In an area, choose **Follow Global**, **Expand Groups Into Members**, or **Keep Group Entities** to inherit or override the global setting. This applies to both manually selected and automatically discovered groups.
+
+Discovery supports motion/occupancy/presence, typed door and window contacts, media players, locks, covers, power, and supported environmental device classes. Disabled, diagnostic/configuration entities, and this integration's own outputs are skipped. Generic opening contacts, switches/appliances, Wi-Fi counts, sleep sensors, and custom sensors still require manual selection because their role cannot be inferred reliably. At least one discovered or manually selected motion/presence sensor is required to save an area.
+
 You can also select **Adjacent Areas** — other configured areas that physically connect to this one (a hallway and the bedroom it leads to, for example). The selection is symmetric: adding an area here also adds this one to its neighbour's list. Adjacency has no fixed strength setting; the integration learns how your household actually moves between the rooms and uses that to influence probability and decay. See [Adjacent Areas](../features/adjacent-areas.md) for details and what to expect during the learning period.
 
 The following purposes are available (in order of decay time, shortest to longest):
@@ -61,7 +75,7 @@ Don't drive the away mode entity from Area Occupancy's own sensors (for example 
 
 ### Step 2: Motion Sensors
 
-Configure motion and presence sensors for the area. At least one motion sensor is required. You can also adjust:
+Configure motion and presence sensors for the area. At least one motion sensor is required, either discovered automatically or selected here. The form separates **Auto-added (read-only)** sensors from **Explicitly selected** sensors. Automatic sensors are listed but cannot be changed in the form; use the discovery settings or exclusions in Area Basics to remove them. Use the editable explicit selector for manual additions.
 
 - **Motion Weight**: How much influence motion sensors have on the calculation
 - **Motion Timeout**: How long a PIR-style motion sensor keeps counting in full after it turns off, before the area starts to clear (default 90 seconds). The same time is learned as occupied. Sensors that hold "on" while someone is there, such as most mmWave sensors, are not extended; each sensor's own history decides which kind it is.
@@ -71,7 +85,7 @@ Configure motion and presence sensors for the area. At least one motion sensor i
 
 ![One page per kind of sensor](../images/config_area_sensors_menu.png)
 
-Configure optional sensors grouped into collapsible sections. You only need to add [sensors](../features/sensors.md) that are relevant to the area:
+Configure optional sensors in the **Sensors** section. Auto-added sensors appear alongside each group as read-only fields (**Auto-added — ...**) and cannot be changed directly; use the discovery settings or exclusions in **Area Basics** to remove them. Choose only [sensors](../features/sensors.md) that are relevant to the area:
 
 - **Windows, Doors & Covers**: Door sensors, window sensors, cover entities with active state configuration
 - **Media Players**: Media devices with active state selection
@@ -92,6 +106,7 @@ Configure how occupancy is detected and reported:
 | Occupancy Threshold (%)     | The probability percentage required for the main **Occupancy Status** binary sensor to turn `on`                                            | 50%              |
 | Enable Time Decay           | Toggle whether to enable the [Probability Decay](../features/decay.md) feature                                                              | Enabled          |
 | Decay Half-Life             | How long it takes for probability to reduce by half after activity stops (duration picker)                                                  | Based on purpose |
+| Sleep Presence Decay Half-Life | Decay half-life used when sleep presence sensors are configured (duration picker; `0` uses the global sleep decay default)               | `0` (follow global) |
 | Minimum Prior Override      | The minimum prior probability to use, overriding learned patterns. Set to 0 to disable.                                                    | 0 (disabled)     |
 | Exclude from All Areas      | When enabled, this area won’t contribute to the [All Areas](../features/entities.md#all-areas-aggregation-device) or floor aggregate sensors. Useful for garages, driveways, and outdoor areas. | Disabled |
 

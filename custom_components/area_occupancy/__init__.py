@@ -25,7 +25,7 @@ from homeassistant.loader import async_get_integration
 
 # Imported first: refuses to load on a Home Assistant older than the minimum.
 from ._ha_version import ensure_supported as ensure_supported
-from .config_helpers import iter_area_subentries
+from .config_helpers import is_active_config_entry, iter_area_subentries
 from .const import (
     ACCURACY_STORE_KEY_PREFIX,
     ACCURACY_STORE_VERSION,
@@ -33,6 +33,7 @@ from .const import (
     AWAY_STORE_VERSION,
     CONF_AREA_ID,
     CONF_VERSION,
+    DASHBOARD_STRATEGY_FILENAME,
     DB_NAME,
     DOMAIN,
     DOOR_HOLD_STORE_KEY_PREFIX,
@@ -82,6 +83,7 @@ from .data.sensor_statistics import (
     statistic_ids as sensor_statistic_ids,
 )
 from .data.statistics_store import clear as clear_area_statistics, clear_series
+from .discovery import async_track_discovery, async_trigger_area_discoveries
 from .migrations import async_migrate_entry, async_rescue_stranded_areas
 from .panel import async_register_panel, async_unregister_panel
 from .service import async_setup_services, async_unload_services
@@ -223,6 +225,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception:
         _LOGGER.exception("Could not add the Occupancy page to the sidebar")
 
+    async def refresh_discovered_inputs() -> None:
+        await _async_entry_updated(hass, entry, trigger_discoveries=False)
+
+    async_track_discovery(hass, entry, refresh_discovered_inputs)
+    async_trigger_area_discoveries(hass)
+
     # Add update listener
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
 
@@ -264,20 +272,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:
-    """Serve the bundled time-priors card and load it on every dashboard.
+    """Serve the bundled frontend tools and load them on every dashboard.
 
     Runs from the component-level ``async_setup`` so it happens once per Home
-    Assistant start, not once per config entry. The card is served with long
+    Assistant start, not once per config entry. The assets are served with long
     cache headers under a URL that carries the integration version, so each
-    release is a new cache key and browsers always load the card that shipped
-    with the installed integration. A missing card file is logged and skipped:
-    the card is a companion, it must never stop the integration from loading.
+    release is a new cache key and browsers always load the files that shipped
+    with the installed integration. A missing asset file is logged and skipped:
+    frontend assets are companions and must never stop the integration from
+    loading.
     """
     if hass.data.get(FRONTEND_REGISTERED_KEY):
         return
 
-    found: list[tuple[str, str]] = []
-    for filename, missing in (
+    frontend_dir = Path(__file__).parent / FRONTEND_DIR
+    assets = (
         (
             TIME_PRIORS_CARD_FILENAME,
             "Time-priors card not found at %s; the card will not be available",
@@ -286,31 +295,33 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
             ICONS_FILENAME,
             "Icon set not found at %s; the sidebar entry will have no icon",
         ),
-    ):
-        path = Path(__file__).parent / FRONTEND_DIR / filename
-        if await hass.async_add_executor_job(path.is_file):
-            found.append((filename, str(path)))
-        else:
-            _LOGGER.warning(missing, path)
-    if not found:
-        return
-
-    await hass.http.async_register_static_paths(
-        [
-            StaticPathConfig(
-                f"{FRONTEND_URL_BASE}/{filename}", path, cache_headers=True
-            )
-            for filename, path in found
-        ]
+        (
+            DASHBOARD_STRATEGY_FILENAME,
+            "Area Occupancy dashboard strategy not found at %s",
+        ),
     )
-    integration = await async_get_integration(hass, DOMAIN)
-    for filename, _ in found:
+    paths: list[StaticPathConfig] = []
+    urls: list[str] = []
+    for filename, missing in assets:
+        asset_path = frontend_dir / filename
+        if not await hass.async_add_executor_job(asset_path.is_file):
+            _LOGGER.warning(missing, asset_path)
+            continue
         url_path = f"{FRONTEND_URL_BASE}/{filename}"
+        paths.append(StaticPathConfig(url_path, str(asset_path), cache_headers=True))
+        urls.append(url_path)
+    if not paths:
+        return
+    await hass.http.async_register_static_paths(paths)
+    integration = await async_get_integration(hass, DOMAIN)
+    for url_path in urls:
         add_extra_js_url(hass, f"{url_path}?v={integration.version}")
-        _LOGGER.debug(
-            "Registered %s at %s (v%s)", filename, url_path, integration.version
-        )
     hass.data[FRONTEND_REGISTERED_KEY] = True
+    _LOGGER.debug(
+        "Registered Area Occupancy frontend assets at %s (v%s)",
+        ", ".join(urls),
+        integration.version,
+    )
 
 
 def _resolve_db_path(hass: HomeAssistant) -> Path | None:
@@ -487,11 +498,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
         db_path = _resolve_db_path(hass)
 
-        other_entries = [
-            e
-            for e in hass.config_entries.async_entries(DOMAIN)
-            if e.entry_id != entry.entry_id
-        ]
+        other_entries = _other_active_entries(hass, entry)
 
         # Drop the learned state kept in HA Stores: it's keyed by entry_id,
         # so a stale one would otherwise survive removal forever.
@@ -527,6 +534,15 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         )
 
 
+def _other_active_entries(hass: HomeAssistant, entry: ConfigEntry) -> list[ConfigEntry]:
+    """Return active config entries for this domain other than ``entry``."""
+    return [
+        other
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id and is_active_config_entry(other)
+    ]
+
+
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload entry when configuration is changed."""
     await hass.config_entries.async_reload(entry.entry_id)
@@ -542,11 +558,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         # Clean up global coordinator if this is the last/only entry
         # Check if any other entries exist for this domain
-        other_entries = [
-            e
-            for e in hass.config_entries.async_entries(DOMAIN)
-            if e.entry_id != entry.entry_id
-        ]
+        other_entries = _other_active_entries(hass, entry)
 
         if not other_entries:
             # This is the last entry - clean up global coordinator
@@ -605,7 +617,9 @@ def _configured_and_loaded_area_ids(
     return configured, loaded
 
 
-async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _async_entry_updated(
+    hass: HomeAssistant, entry: ConfigEntry, *, trigger_discoveries: bool = True
+) -> None:
     """Handle config entry update.
 
     Detects whether the area structure changed (add/remove) or just settings
@@ -686,3 +700,5 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # Neighbours may have changed; the tracker reads this snapshot.
         await coordinator.async_load_adjacency_snapshot()
         await coordinator.async_request_refresh()
+    if trigger_discoveries:
+        async_trigger_area_discoveries(hass)
